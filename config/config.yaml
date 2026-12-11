@@ -1,0 +1,126 @@
+# PTM benchmark: DeepMVP and MTPrompt-PTM on EPSD, dbPSP and PhosPhAt.
+#
+# Values written as <ANGLE_BRACKETS> are placeholders you must fill in before
+# running on TRUBA. Everything else has a working default.
+
+# ---------------------------------------------------------------------------
+# Datasets (benchmark design, section 2)
+# ---------------------------------------------------------------------------
+datasets: [epsd, dbpsp, phosphat]
+
+# Residues scored by the benchmark. Unannotated S/T/Y residues in the selected
+# proteins are the negatives (benchmark design, section 3).
+residues: [S, T, Y]
+
+# Protein subsampling, applied per dataset after the sites have been validated
+# against the sequences. Set max_proteins to null to keep every protein (the
+# full EPSD table has hundreds of thousands of proteins, which means days of
+# GPU time for MTPrompt-PTM).
+sampling:
+  max_proteins: 1000
+  seed: 42
+  # Drop proteins longer than this before sampling (null = keep all).
+  # MTPrompt-PTM handles long proteins by splitting them (see tools.mtprompt).
+  max_length: null
+
+data:
+  raw_dir: data/raw
+  processed_dir: data/processed
+
+# Each dataset can use a file you already downloaded: set local_path and the
+# download step copies that file instead of fetching the URL. Useful when the
+# compute environment cannot reach the site.
+#
+# columns: leave a key out (or null) to let the parser find the column by name
+# (case and punctuation are ignored). Set it to the exact header text to force
+# a column if the automatic match picks the wrong one.
+sources:
+  epsd:
+    # One zip per species, or Total.zip for everything.
+    # Species list: https://epsd.biocuckoo.cn/Download.php
+    species: "Total"
+    url: "https://epsd.biocuckoo.cn/Download/{species}.zip"
+    local_path: null
+    columns: {protein: null, position: null, residue: null, sequence: null}
+    # The table gives each site as protein + position.
+    site_mode: position
+    # Where sequences come from when the zip ships no FASTA and the table has
+    # no sequence column: uniprot (fetch by accession).
+    sequence_source: uniprot
+
+  dbpsp:
+    # Total.txt, a phylum/organism file, or a residue file (S.txt, T.txt, Y.txt).
+    # Files: https://dbpsp.biocuckoo.cn/Download.php
+    url: "https://dbpsp.biocuckoo.cn/Download/PhosphorylationData/Total.txt"
+    local_path: null
+    columns: {protein: null, position: null, residue: null, sequence: null}
+    site_mode: position
+    sequence_source: uniprot
+
+  phosphat:
+    # PhosPhAt 4.0 experimental sites. The table lists peptides per AGI code
+    # and has no protein sequences, so the FASTA is built from the TAIR10
+    # proteome and the sites are located by matching each peptide to it.
+    url: "https://phosphat.uni-hohenheim.de/Phosphat_20221017.csv"
+    local_path: null
+    columns: {protein: null, position: null, residue: null, sequence: null, peptide: null}
+    # Sites are found by matching the modified peptide to the protein, which
+    # works whatever the table's own position column means.
+    site_mode: peptide
+    sequence_source: reference
+    reference_fasta:
+      url: "https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/current/fasta/arabidopsis_thaliana/pep/Arabidopsis_thaliana.TAIR10.pep.all.fa.gz"
+      local_path: null
+
+uniprot:
+  # Batch size for https://rest.uniprot.org/uniprotkb/accessions requests.
+  batch_size: 200
+  retries: 4
+
+# ---------------------------------------------------------------------------
+# Tools
+# ---------------------------------------------------------------------------
+resources_dir: resources
+
+tools:
+  deepmvp:
+    repo: "https://github.com/bzhanglab/DeepMVP.git"
+    commit: "73743dca8fd4245e3bff1899c4d01a42052ce98d"
+    # Pretrained models are not in the git repo. Download them from
+    # http://deepmvp.ptmax.org/ (Download tab), unpack, and either point
+    # models_dir at the unpacked folder or set models_url to the .tar.gz link.
+    models_dir: "resources/models/deepmvp"
+    models_url: null
+    # Model sub-folders used for phosphorylation (S/T share one model).
+    ptm_models: [phosphorylation_st, phosphorylation_y]
+    slurm:
+      partition: "akya-cuda"     # V100 nodes. Check TRUBA docs before use.
+      gpus: 1
+      cpus: 10                   # akya-cuda asks for 10 cores per GPU
+      mem_mb: 16000
+      runtime: 120               # minutes
+
+  mtprompt:
+    repo: "https://github.com/hanye311/MTPrompt-PTM.git"
+    commit: "4428d03005e4974c05cb9512c01e94ab238dfe87"
+    # Google Drive file id of best_model_13ptm_final.pth (from the README).
+    checkpoint_gdrive_id: "1FfMepaY1JLUbKTZncE1u7-pm2d16IUuf"
+    checkpoint_path: "resources/models/mtprompt/best_model_13ptm_final.pth"
+    ptm_types: {S: Phosphorylation_S, T: Phosphorylation_T, Y: Phosphorylation_Y}
+    # The model reads at most 1024 residues and crashes on longer input, so
+    # long proteins are split into overlapping windows. Each site takes the
+    # score from the window where it sits farthest from an edge.
+    chunk_length: 1022
+    chunk_overlap: 256
+    slurm:
+      partition: "palamut-cuda"  # A100 nodes, as the design asks
+      gpus: 1
+      cpus: 16                   # palamut-cuda asks for 16 cores per GPU
+      mem_mb: 32000
+      runtime: 240
+
+# ---------------------------------------------------------------------------
+# Evaluation (benchmark design, section 1)
+# ---------------------------------------------------------------------------
+evaluation:
+  threshold: 0.5

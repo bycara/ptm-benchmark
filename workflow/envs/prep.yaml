@@ -1,0 +1,14 @@
+# Preprocessing, downloads and evaluation (runs on the login node or CPU jobs).
+name: ptm-prep
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - pandas=2.2
+  - numpy=1.26
+  - scikit-learn=1.4
+  - pyyaml
+  - gdown=5.2
+  - git
+  - time
