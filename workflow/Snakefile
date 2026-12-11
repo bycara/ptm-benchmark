@@ -1,0 +1,70 @@
+# Benchmark DeepMVP and MTPrompt-PTM for phosphorylation site prediction on
+# EPSD, dbPSP and PhosPhAt. See docs/TRUBA.md for how to run it on TRUBA.
+
+from pathlib import Path
+
+
+configfile: "config/config.yaml"
+
+
+DATASETS = config["datasets"]
+TOOLS = ["deepmvp", "mtprompt"]
+RESIDUES = "".join(config["residues"])
+RAW = config["data"]["raw_dir"]
+PROC = config["data"]["processed_dir"]
+RES = config["resources_dir"]
+SRC = "src"
+OUT = "results"
+
+
+wildcard_constraints:
+    dataset="|".join(DATASETS),
+    tool="|".join(TOOLS),
+
+
+include: "rules/common.smk"
+include: "rules/data.smk"
+include: "rules/setup.smk"
+include: "rules/deepmvp.smk"
+include: "rules/mtprompt.smk"
+include: "rules/evaluate.smk"
+
+
+# Rules that need internet or take seconds run on the login node, not as jobs.
+localrules:
+    all,
+    prepare_all,
+    setup_all,
+    download_source,
+    download_reference,
+    prepare_dataset,
+    clone_tool,
+    deepmvp_models,
+    mtprompt_checkpoint,
+    mtprompt_cache_weights,
+    deepmvp_normalize,
+    mtprompt_split,
+    mtprompt_merge,
+    evaluate,
+    summary,
+
+
+rule all:
+    input:
+        f"{OUT}/summary.tsv",
+
+
+rule prepare_all:
+    """Only build the per-dataset FASTA, site and label files."""
+    input:
+        expand(f"{PROC}/{{dataset}}/{{f}}", dataset=DATASETS,
+               f=["proteins.fasta", "sites.tsv", "labels.tsv", "prep_report.json"]),
+
+
+rule setup_all:
+    """Clone the tools and fetch every model file (login node, needs internet)."""
+    input:
+        expand(f"{RES}/tools/{{tool}}/repo.ok", tool=TOOLS),
+        f"{RES}/models/deepmvp_phospho/models.ok",
+        config["tools"]["mtprompt"]["checkpoint_path"],
+        f"{RES}/cache/mtprompt_weights.ok",

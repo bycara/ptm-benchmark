@@ -1,0 +1,23 @@
+# Snakemake profile for TRUBA (Slurm). Use with:
+#   snakemake --profile profiles/truba
+#
+# Fill in the <PLACEHOLDERS>. GPU partition, cores and memory for each tool
+# are set in config/config.yaml under tools.<tool>.slurm.
+executor: slurm
+jobs: 6
+software-deployment-method: conda
+# Keep conda environments on scratch, not in the small home quota, e.g.
+# /arf/scratch/<TRUBA_USERNAME>/snakemake-conda
+conda-prefix: "<CONDA_ENV_DIR>"
+latency-wait: 120
+printshellcmds: true
+rerun-incomplete: true
+keep-going: true
+show-failed-logs: true
+
+default-resources:
+  slurm_account: "<TRUBA_ACCOUNT>"
+  slurm_partition: "<CPU_PARTITION>"
+  runtime: 30
+  mem_mb: 4000
+  cpus_per_task: 1

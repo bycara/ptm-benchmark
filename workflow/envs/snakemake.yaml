@@ -1,0 +1,11 @@
+# Environment that runs Snakemake itself on the TRUBA login node.
+#   conda env create -f workflow/envs/snakemake.yaml
+name: snakemake
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - python=3.12
+  - snakemake>=9,<10
+  - snakemake-executor-plugin-slurm>=2

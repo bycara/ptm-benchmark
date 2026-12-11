@@ -1,1 +1,12 @@
-DS_Store
+.DS_Store
+__pycache__/
+*.pyc
+.snakemake/
+logs/
+# downloads, tool checkouts, model weights and caches
+data/raw/
+resources/
+# per-run outputs (keep summary/metrics if you want them in git)
+results/*/*/raw/
+results/*/*/input/
+results/*/*/profile/*.gpu.csv
