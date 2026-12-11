@@ -1,7 +1,6 @@
 # PTM Benchmarking
 
-Benchmark of phosphorylation site predictors on EPSD, dbPSP and PhosPhAt
-(BLG 565E). This repository currently holds the Snakemake workflow for
+Benchmark of phosphorylation site predictors on EPSD, dbPSP and PhosPhAt. This repository currently holds the Snakemake workflow for
 **DeepMVP** and **MTPrompt-PTM** on the TRUBA cluster.
 
 - How to run it: [docs/TRUBA.md](docs/TRUBA.md)
