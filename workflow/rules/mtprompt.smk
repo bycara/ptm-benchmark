@@ -43,6 +43,7 @@ rule mtprompt_predict:
     threads: MTP["slurm"]["cpus"]
     resources:
         slurm_partition=MTP["slurm"]["partition"],
+        nodes=MTP["slurm"].get("nodes", 1),
         gres=f"gpu:{MTP['slurm']['gpus']}",
         cpus_per_task=MTP["slurm"]["cpus"],
         mem_mb=MTP["slurm"]["mem_mb"],

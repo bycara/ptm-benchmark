@@ -94,10 +94,17 @@ tools:
     # Model sub-folders used for phosphorylation (S/T share one model).
     ptm_models: [phosphorylation_st, phosphorylation_y]
     slurm:
-      partition: "akya-cuda"     # V100 nodes. Check TRUBA docs before use.
+      # TRUBA GPU partitions open to standard accounts (check with
+      # `sinfo -s | grep cuda`):
+      #   akya-cuda    4x V100 16 GB per node, 10 cores per GPU
+      #   barbun-cuda  2x P100 16 GB per node, 20 cores per GPU
+      # palamut-cuda and kolyoz-cuda are restricted to some projects.
+      # TRUBA checks cores per GPU *per node*, so the job is pinned to one node.
+      partition: "akya-cuda"
+      nodes: 1
       gpus: 1
-      cpus: 10                   # akya-cuda asks for 10 cores per GPU
-      mem_mb: 16000
+      cpus: 10                   # must be 10 x gpus on akya-cuda (20 x gpus on barbun-cuda)
+      mem_mb: 16000              # akya-cuda allows up to 9500 MB per core
       runtime: 120               # minutes
 
   mtprompt:
@@ -112,10 +119,14 @@ tools:
     # score from the window where it sits farthest from an edge.
     chunk_length: 1022
     chunk_overlap: 256
+    # The design asked for an A100 (palamut-cuda), but that partition is not
+    # open to this account. ESM-2 650M inference with batch size 1 fits in the
+    # 16 GB of a V100.
     slurm:
-      partition: "palamut-cuda"  # A100 nodes, as the design asks
+      partition: "akya-cuda"
+      nodes: 1
       gpus: 1
-      cpus: 16                   # palamut-cuda asks for 16 cores per GPU
+      cpus: 10
       mem_mb: 32000
       runtime: 240
 
