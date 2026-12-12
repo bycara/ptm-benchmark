@@ -168,10 +168,23 @@ AlphaFold model of each protein, runs Shrake-Rupley on it, and records the
 relative solvent accessibility (RSA) of every S/T/Y; at or above
 `structure.rsa_threshold` (0.25) a site counts as exposed and so reachable by
 a kinase. `structure_metrics` then reports what share of each tool's predicted
-sites is exposed, next to the same figure for the known sites. Only proteins
-whose id is a UniProt accession have a model under that name, so PhosPhAt's
-AGI codes come out as `no_alphafold_model` in `rsa_report.json`; raise
+sites is exposed, next to the same figure for the known sites. Raise
 `structure.max_proteins` for wider coverage, at the cost of more downloads.
+
+AlphaFold DB is keyed by UniProt accession. EPSD and dbPSP already use those,
+and PhosPhAt's AGI codes are translated first: `download_id_map` asks UniProt
+for every Arabidopsis entry with its Araport cross-reference and writes
+`data/raw/phosphat/id_map.tsv`. A reviewed (Swiss-Prot) entry wins when one
+locus maps to several accessions, and `AT1G01010.1` falls back to the locus
+`AT1G01010` when the isoform itself is not listed. Another dataset can get the
+same treatment by adding an `id_map` block under `sources.<dataset>`, with any
+TSV that has an accession column and a column of ids.
+
+`rsa_report.json` says what happened: `no_uniprot_accession` counts ids that
+could not be translated, `no_alphafold_model` the accessions AlphaFold does
+not hold, and `model_sequence_mismatch` the proteins whose dataset sequence
+differs from the UniProt sequence the model was built from. Those are skipped
+rather than scored at shifted positions, and `examples` shows the first few.
 
 **Malformed input** (proposal 12). `robustness_cases` builds eight inputs: a
 valid control, an empty file, a file with no header, bytes that are not FASTA,

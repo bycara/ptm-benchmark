@@ -68,6 +68,15 @@ sources:
     # works whatever the table's own position column means.
     site_mode: peptide
     sequence_source: reference
+    # AlphaFold DB is keyed by UniProt accession while PhosPhAt ids are AGI
+    # codes, so metric 11 needs this translation table. One UniProtKB query
+    # for Arabidopsis thaliana (organism 3702), with the Araport cross-
+    # reference; a reviewed entry wins when an id maps to several accessions.
+    id_map:
+      url: "https://rest.uniprot.org/uniprotkb/stream?query=organism_id:3702&fields=accession,reviewed,xref_araport&format=tsv"
+      local_path: null
+      id_column: null          # default: the last column, here Araport
+      accession_column: null   # default: found by name, here Entry
     reference_fasta:
       url: "https://ftp.ensemblgenomes.ebi.ac.uk/pub/plants/current/fasta/arabidopsis_thaliana/pep/Arabidopsis_thaliana.TAIR10.pep.all.fa.gz"
       local_path: null

@@ -17,7 +17,9 @@ SRC = ROOT / "src"
 sys.path.insert(0, str(SRC))
 
 from robustness_run import classify, ids_in_outputs  # noqa: E402
-from structure_rsa import MAX_ASA, fetch_model, residue_rows  # noqa: E402
+from structure_rsa import (  # noqa: E402
+    MAX_ASA, accession_for, fetch_model, load_id_map, residue_rows,
+)
 from timing_batch import median, read_profile  # noqa: E402
 
 
@@ -161,7 +163,56 @@ def test_residue_rows_detects_sequence_mismatch(tmp_path):
     pdb = tmp_path / "model.pdb"
     write_pdb(pdb, [("SER", 1, 90.0)])
     rows, problem = residue_rows(pdb, "P1", "AAA", set("STY"), 0.25)
-    assert rows == [] and "mismatch" in problem
+    assert rows == []
+    assert problem["code"] == "model_sequence_mismatch"
+    assert "position 1" in problem["detail"]
+
+
+# ---------------------------------------------------------------------------
+# AGI -> UniProt mapping, so PhosPhAt reaches AlphaFold too
+# ---------------------------------------------------------------------------
+
+UNIPROT_TSV = (
+    "Entry\tReviewed\tAraport\n"
+    "Q0WV96\tunreviewed\tAT1G01010;\n"       # same locus as the reviewed entry
+    "A0A178W1T7\tunreviewed\tAT2G02020.2;\n"
+    "P12345\treviewed\tAT1G01010;AT1G01011;\n"
+    "Q9ZVI1\treviewed\tAT2G02020.1;\n"
+    "B7777\tunreviewed\t\n"
+)
+
+
+def test_fetch_id_map_prefers_reviewed_and_keeps_the_locus(tmp_path):
+    src = tmp_path / "uniprot.tsv"
+    src.write_text(UNIPROT_TSV)
+    out = tmp_path / "id_map.tsv"
+    run("fetch_id_map.py", "--local", src, "--out", out)
+    mapping = {r["source_id"]: r["uniprot"] for r in read_tsv(out)}
+    assert mapping["AT1G01010"] == "P12345"       # reviewed wins over Q0WV96
+    assert mapping["AT1G01011"] == "P12345"
+    assert mapping["AT2G02020.1"] == "Q9ZVI1"     # isoform ids stay apart
+    assert mapping["AT2G02020.2"] == "A0A178W1T7"
+    assert mapping["AT2G02020"] == "Q9ZVI1"       # the bare locus gets the reviewed one
+    assert "B7777" not in mapping.values()        # a row with no id is dropped
+    assert {r["reviewed"] for r in read_tsv(out)} == {"0", "1"}
+
+
+def test_fetch_id_map_rejects_a_table_it_cannot_read(tmp_path):
+    src = tmp_path / "bad.tsv"
+    src.write_text("OnlyOneColumn\nAT1G01010\n")
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        run("fetch_id_map.py", "--local", src, "--out", tmp_path / "m.tsv")
+    assert "at least two columns" in exc.value.stderr
+
+
+def test_accession_for_uses_the_map_then_the_id_itself(tmp_path):
+    out = tmp_path / "id_map.tsv"
+    out.write_text("source_id\tuniprot\treviewed\nAT1G01010\tP12345\t1\n")
+    id_map = load_id_map(out)
+    assert accession_for("AT1G01010.1", id_map) == "P12345"   # isoform falls back to the locus
+    assert accession_for("at1g01010", id_map) == "P12345"     # case does not matter
+    assert accession_for("Q5S007", {}) == "Q5S007"            # already an accession
+    assert accession_for("AT9G99999.1", {}) is None           # nothing to ask AlphaFold for
 
 
 def test_fetch_model_remembers_a_missing_structure(tmp_path):
