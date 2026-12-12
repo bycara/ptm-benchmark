@@ -10,8 +10,14 @@ as exposed, and so as reachable by a kinase, when its RSA is at or above
 AlphaFold DB is keyed by UniProt accession. Datasets whose ids are something
 else, such as PhosPhAt's AGI codes, need --id-map (see fetch_id_map.py); the
 output still uses the dataset's own protein ids, so it joins with the labels
-and the predictions as usual. Downloads are cached, so a rerun only fetches
-what is new.
+and the predictions as usual.
+
+A model follows the UniProt sequence, which is not always the isoform the
+dataset used. The two are aligned and only positions carrying the same residue
+in both are reported, so a site is never scored at a shifted position. A
+protein whose sequence matches less than --min-identity is skipped.
+
+Downloads are cached, so a rerun only fetches what is new.
 """
 
 from __future__ import annotations
@@ -27,6 +33,7 @@ import urllib.request
 from collections import Counter
 from pathlib import Path
 
+from Bio.Align import PairwiseAligner
 from Bio.PDB import PDBParser
 from Bio.PDB.Polypeptide import protein_letters_3to1
 from Bio.PDB.SASA import ShrakeRupley
@@ -98,34 +105,75 @@ def accession_for(pid: str, id_map: dict[str, str]) -> str | None:
     return pid if UNIPROT_ACC.match(pid) else None
 
 
-def residue_rows(path: Path, pid: str, seq: str, residues: set[str],
-                 threshold: float) -> tuple[list[dict], dict | None]:
-    """Per-residue SASA rows, or a reason the model could not be used."""
+def model_residues(path: Path, pid: str):
+    """The model's residues in order, their SASA computed, and their sequence."""
     structure = PDBParser(QUIET=True).get_structure(pid, str(path))
     model = next(structure.get_models())
     ShrakeRupley().compute(model, level="R")
+    residues = sorted((r for r in model.get_residues() if r.id[0] == " "),
+                      key=lambda r: r.id[1])
+    seq = "".join(protein_letters_3to1.get(r.get_resname().upper(), "X") for r in residues)
+    return residues, seq
+
+
+def position_map(model_seq: str, seq: str, align: bool,
+                 max_align_length: int) -> tuple[dict[int, int], float, bool]:
+    """Model index -> dataset index, for residues that are the same in both.
+
+    AlphaFold models follow the UniProt sequence, which is not always the
+    isoform a dataset used, so identical sequences are mapped straight through
+    and the rest are aligned. Only positions where both sequences carry the
+    same residue are mapped, which keeps a site from being scored at a shifted
+    position.
+    """
+    if model_seq == seq:
+        return {i: i for i in range(len(seq))}, 1.0, False
+    if not align or max(len(model_seq), len(seq)) > max_align_length:
+        return {}, 0.0, False
+    aligner = PairwiseAligner(mode="global", match_score=1.0, mismatch_score=-1.0,
+                              open_gap_score=-10.0, extend_gap_score=-0.5)
+    alignment = aligner.align(model_seq, seq)[0]
+    mapping: dict[int, int] = {}
+    for (m_start, m_end), (q_start, q_end) in zip(*alignment.aligned):
+        for k in range(m_end - m_start):
+            if model_seq[m_start + k] == seq[q_start + k]:
+                mapping[m_start + k] = q_start + k
+    identity = len(mapping) / min(len(model_seq), len(seq)) if model_seq and seq else 0.0
+    return mapping, identity, True
+
+
+def residue_rows(path: Path, pid: str, seq: str, residues: set[str], threshold: float,
+                 align: bool = True, min_identity: float = 0.8,
+                 max_align_length: int = 5000) -> tuple[list[dict], dict | None]:
+    """Per-residue SASA rows, or a reason the model could not be used."""
+    model_res, model_seq = model_residues(path, pid)
+    if not model_res:
+        return [], {"code": "empty_model", "detail": f"{pid}: the model holds no residues"}
+    mapping, identity, aligned = position_map(model_seq, seq, align, max_align_length)
+    if not mapping:
+        return [], {"code": "model_sequence_mismatch",
+                    "detail": (f"{pid}: the model sequence ({len(model_seq)} residues) could "
+                               f"not be matched to the dataset sequence ({len(seq)} residues)")}
+    if identity < min_identity:
+        return [], {"code": "low_sequence_identity",
+                    "detail": f"{pid}: only {identity:.0%} of the sequence matches the model"}
+
     rows = []
-    for res in model.get_residues():
-        if res.id[0] != " ":
+    for i, res in enumerate(model_res):
+        dataset_index = mapping.get(i)
+        if dataset_index is None:
             continue
-        pos = res.id[1]
-        one = protein_letters_3to1.get(res.get_resname().upper(), "X")
-        if not 1 <= pos <= len(seq):
-            return [], {"code": "model_longer_than_sequence",
-                        "detail": f"{pid}: model position {pos} > sequence length {len(seq)}"}
-        if seq[pos - 1] != one:
-            return [], {"code": "model_sequence_mismatch",
-                        "detail": (f"{pid}: position {pos} is {one} in the model and "
-                                   f"{seq[pos - 1]} in the dataset sequence")}
+        one = seq[dataset_index]
         if one not in residues:
             continue
         sasa = float(res.sasa)
         rsa = sasa / MAX_ASA[one]
         plddt = [a.get_bfactor() for a in res.get_atoms()]
-        rows.append({"protein": pid, "position": pos, "residue": one,
+        rows.append({"protein": pid, "position": dataset_index + 1, "residue": one,
                      "sasa": round(sasa, 2), "rsa": round(rsa, 4),
                      "plddt": round(sum(plddt) / len(plddt), 2) if plddt else None,
-                     "exposed": int(rsa >= threshold)})
+                     "exposed": int(rsa >= threshold),
+                     "aligned": int(aligned), "identity": round(identity, 4)})
     return rows, None
 
 
@@ -140,8 +188,13 @@ def main() -> None:
                     help="TSV of source_id and uniprot, from fetch_id_map.py")
     ap.add_argument("--residues", default="STY")
     ap.add_argument("--rsa-threshold", type=float, default=0.25)
-    ap.add_argument("--max-proteins", type=int, default=200)
+    ap.add_argument("--max-proteins", type=int, default=200,
+                    help="stop once this many proteins have a usable structure")
     ap.add_argument("--model-version", type=int, default=4)
+    ap.add_argument("--no-align", action="store_true",
+                    help="require the model sequence to be identical, instead of aligning")
+    ap.add_argument("--min-identity", type=float, default=0.8,
+                    help="least share of the sequence that must match the model")
     args = ap.parse_args()
 
     residues = set(args.residues.upper())
@@ -157,18 +210,23 @@ def main() -> None:
     usable = [(p, s, accession_for(p, id_map)) for p, s in proteins]
     report["skipped"]["no_uniprot_accession"] = sum(1 for _, _, acc in usable if acc is None)
     usable = [(p, s, acc) for p, s, acc in usable if acc]
-    if args.max_proteins:
-        usable = usable[:args.max_proteins]
-    report["proteins_tried"] = len(usable)
+    report["proteins_with_an_accession"] = len(usable)
 
     rows: list[dict] = []
-    done = 0
+    done = tried = aligned = 0
     for pid, seq, acc in usable:
+        # the cap counts proteins that worked, not attempts, so misses do not
+        # eat into the budget
+        if args.max_proteins and done >= args.max_proteins:
+            break
+        tried += 1
         path = fetch_model(acc, args.cache_dir, args.model_version)
         if path is None:
             report["skipped"]["no_alphafold_model"] += 1
             continue
-        res_rows, problem = residue_rows(path, pid, seq, residues, args.rsa_threshold)
+        res_rows, problem = residue_rows(path, pid, seq, residues, args.rsa_threshold,
+                                         align=not args.no_align,
+                                         min_identity=args.min_identity)
         if problem:
             report["skipped"][problem["code"]] += 1
             if len(report["examples"]) < 5:
@@ -176,11 +234,16 @@ def main() -> None:
             continue
         rows.extend(res_rows)
         done += 1
+        aligned += bool(res_rows and res_rows[0]["aligned"])
+    report["proteins_tried"] = tried
     report["proteins_with_structure"] = done
+    report["proteins_matched_by_alignment"] = aligned
     report["sites"] = len(rows)
     report["skipped"] = dict(report["skipped"])
 
-    write_tsv(rows, args.out, ["protein", "position", "residue", "sasa", "rsa", "plddt", "exposed"])
+    write_tsv(rows, args.out,
+              ["protein", "position", "residue", "sasa", "rsa", "plddt", "exposed",
+               "aligned", "identity"])
     Path(args.report).write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2), file=sys.stderr)
 

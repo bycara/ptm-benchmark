@@ -18,7 +18,7 @@ sys.path.insert(0, str(SRC))
 
 from robustness_run import classify, ids_in_outputs  # noqa: E402
 from structure_rsa import (  # noqa: E402
-    MAX_ASA, accession_for, fetch_model, load_id_map, residue_rows,
+    MAX_ASA, accession_for, fetch_model, load_id_map, position_map, residue_rows,
 )
 from timing_batch import median, read_profile  # noqa: E402
 
@@ -159,13 +159,45 @@ def test_residue_rows_computes_rsa(tmp_path):
     assert rows[0]["exposed"] == 1                         # an isolated residue is exposed
 
 
-def test_residue_rows_detects_sequence_mismatch(tmp_path):
+def test_position_map_handles_an_isoform_insertion():
+    #                    the dataset isoform carries 3 extra residues
+    model_seq = "MSKTYAAAGGSTY"
+    seq = "MSKTYAAAQQQGGSTY"
+    mapping, identity, aligned = position_map(model_seq, seq, align=True, max_align_length=5000)
+    assert aligned and identity == 1.0
+    assert mapping[0] == 0                      # before the insertion, positions line up
+    assert mapping[10] == 13                    # after it, they are shifted by 3
+    assert all(model_seq[m] == seq[q] for m, q in mapping.items())
+
+
+def test_position_map_is_identity_for_equal_sequences():
+    mapping, identity, aligned = position_map("MSTY", "MSTY", align=True, max_align_length=5000)
+    assert mapping == {0: 0, 1: 1, 2: 2, 3: 3} and identity == 1.0 and aligned is False
+
+
+def test_residue_rows_shifts_positions_through_the_alignment(tmp_path):
+    pdb = tmp_path / "model.pdb"
+    write_pdb(pdb, [("SER", 1, 90.0), ("ALA", 2, 80.0), ("TYR", 3, 70.0)])
+    # the dataset sequence has two extra residues in front of the model's SAY
+    rows, problem = residue_rows(pdb, "P1", "GGSAY", set("STY"), 0.25, min_identity=0.5)
+    assert problem is None
+    assert [(r["position"], r["residue"]) for r in rows] == [(3, "S"), (5, "Y")]
+    assert all(r["aligned"] == 1 for r in rows)
+
+
+def test_residue_rows_rejects_a_different_protein(tmp_path):
+    pdb = tmp_path / "model.pdb"
+    write_pdb(pdb, [("SER", 1, 90.0), ("SER", 2, 90.0), ("SER", 3, 90.0)])
+    rows, problem = residue_rows(pdb, "P1", "KKWWKKWW", set("STY"), 0.25)
+    assert rows == []
+    assert problem["code"] in {"low_sequence_identity", "model_sequence_mismatch"}
+
+
+def test_residue_rows_can_require_an_exact_sequence(tmp_path):
     pdb = tmp_path / "model.pdb"
     write_pdb(pdb, [("SER", 1, 90.0)])
-    rows, problem = residue_rows(pdb, "P1", "AAA", set("STY"), 0.25)
-    assert rows == []
-    assert problem["code"] == "model_sequence_mismatch"
-    assert "position 1" in problem["detail"]
+    rows, problem = residue_rows(pdb, "P1", "AAS", set("STY"), 0.25, align=False)
+    assert rows == [] and problem["code"] == "model_sequence_mismatch"
 
 
 # ---------------------------------------------------------------------------
