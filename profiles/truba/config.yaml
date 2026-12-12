@@ -14,6 +14,10 @@ printshellcmds: true
 rerun-incomplete: true
 keep-going: true
 show-failed-logs: true
+# AlphaFold DB answers 429 Too Many Requests to parallel downloads, so only
+# one structure_rsa job (login node) downloads at a time.
+resources:
+  - alphafold=1
 
 default-resources:
   slurm_account: "<TRUBA_ACCOUNT>"

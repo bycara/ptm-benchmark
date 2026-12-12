@@ -248,10 +248,96 @@ def test_accession_for_uses_the_map_then_the_id_itself(tmp_path):
 
 
 def test_fetch_model_remembers_a_missing_structure(tmp_path):
-    (tmp_path / "AF-P00000-F1.missing").write_text("404\n")
+    (tmp_path / "AF-P00000-F1.absent").write_text("404\n")
     assert fetch_model("P00000", tmp_path, 4) is None      # no request is made
     (tmp_path / "AF-P12345-F1.pdb").write_text("ATOM\n")
     assert fetch_model("P12345", tmp_path, 4) == tmp_path / "AF-P12345-F1.pdb"
+
+
+def _http_error(url, code, retry_after=None):
+    import email.message
+    import urllib.error
+    headers = email.message.Message()
+    if retry_after is not None:
+        headers["Retry-After"] = str(retry_after)
+    return urllib.error.HTTPError(url, code, "x", headers, None)
+
+
+class _Response:
+    def __init__(self, data):
+        self.data = data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.data
+
+
+def test_fetch_model_waits_out_a_rate_limit(tmp_path, monkeypatch):
+    import structure_rsa
+    calls, sleeps = [], []
+    answers = [_http_error("u", 429, retry_after=7), _Response(b"ATOM\n")]
+
+    def fake_urlopen(req, timeout):
+        calls.append(req.full_url)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(structure_rsa.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(structure_rsa.time, "sleep", sleeps.append)
+    path = fetch_model("P12345", tmp_path, 6)
+    assert path.read_text() == "ATOM\n"
+    assert len(calls) == 2 and sleeps == [7.0]
+
+
+def test_fetch_model_falls_back_to_the_current_release(tmp_path, monkeypatch):
+    import json as _json
+    import structure_rsa
+    calls = []
+    new_url = "https://alphafold.ebi.ac.uk/files/AF-P12345-F1-model_v6.pdb"
+
+    def fake_urlopen(req, timeout):
+        calls.append(req.full_url)
+        if req.full_url.endswith("model_v4.pdb"):
+            raise _http_error(req.full_url, 404)
+        if "/api/prediction/" in req.full_url:
+            return _Response(_json.dumps([{"modelEntityId": "AF-P12345-F1",
+                                           "pdbUrl": new_url}]).encode())
+        return _Response(b"ATOM v6\n")
+
+    monkeypatch.setattr(structure_rsa.urllib.request, "urlopen", fake_urlopen)
+    assert fetch_model("P12345", tmp_path, 4).read_text() == "ATOM v6\n"
+    assert calls[-1] == new_url
+
+
+def test_fetch_model_marks_a_protein_without_any_model(tmp_path, monkeypatch):
+    import structure_rsa
+
+    def fake_urlopen(req, timeout):
+        raise _http_error(req.full_url, 404)
+
+    monkeypatch.setattr(structure_rsa.urllib.request, "urlopen", fake_urlopen)
+    assert fetch_model("P99999", tmp_path, 6) is None
+    assert (tmp_path / "AF-P99999-F1.absent").exists()
+
+
+def test_fetch_model_gives_up_after_retries(tmp_path, monkeypatch):
+    import structure_rsa
+
+    def fake_urlopen(req, timeout):
+        raise _http_error(req.full_url, 429)
+
+    monkeypatch.setattr(structure_rsa.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(structure_rsa.time, "sleep", lambda s: None)
+    with pytest.raises(structure_rsa.DownloadFailed):
+        fetch_model("P12345", tmp_path, 6, retries=2)
+    assert not (tmp_path / "AF-P12345-F1.absent").exists()   # asked again next run
 
 
 def test_structure_metrics(tmp_path):
