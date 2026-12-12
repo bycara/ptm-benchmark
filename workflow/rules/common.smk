@@ -21,6 +21,11 @@ def shlex_quote(s):
     return shlex.quote(str(s))
 
 
+def id_map_cfg(dataset):
+    """The UniProt mapping for a dataset whose ids are not accessions."""
+    return source_cfg(dataset).get("id_map") or {}
+
+
 def needs_reference(dataset):
     return source_cfg(dataset).get("sequence_source") == "reference"
 

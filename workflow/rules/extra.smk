@@ -128,6 +128,7 @@ rule structure_rsa:
     """Downloads AlphaFold models, so it runs on the login node."""
     input:
         fasta=f"{PROC}/{{dataset}}/proteins.fasta",
+        id_map=lambda w: [f"{RAW}/{w.dataset}/id_map.tsv"] if id_map_cfg(w.dataset) else [],
     output:
         rsa=f"{OUT}/{{dataset}}/structure/rsa.tsv",
         report=f"{OUT}/{{dataset}}/structure/rsa_report.json",
@@ -136,6 +137,7 @@ rule structure_rsa:
         threshold=STRUCT.get("rsa_threshold", 0.25),
         max_proteins=STRUCT.get("max_proteins", 200),
         version=STRUCT.get("model_version", 4),
+        id_map=lambda w, input: f"--id-map {input.id_map[0]}" if input.id_map else "",
     log:
         "logs/structure_rsa/{dataset}.log",
     conda:
@@ -144,7 +146,7 @@ rule structure_rsa:
         "python {SRC}/structure_rsa.py --fasta {input.fasta} --out {output.rsa}"
         " --report {output.report} --cache-dir {params.cache} --residues {RESIDUES}"
         " --rsa-threshold {params.threshold} --max-proteins {params.max_proteins}"
-        " --model-version {params.version} 2> {log}"
+        " --model-version {params.version} {params.id_map} 2> {log}"
 
 
 rule structure_metrics:

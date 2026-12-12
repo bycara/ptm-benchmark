@@ -38,6 +38,7 @@ localrules:
     setup_all,
     download_source,
     download_reference,
+    download_id_map,
     prepare_dataset,
     clone_tool,
     deepmvp_models,

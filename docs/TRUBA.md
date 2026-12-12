@@ -168,10 +168,44 @@ AlphaFold model of each protein, runs Shrake-Rupley on it, and records the
 relative solvent accessibility (RSA) of every S/T/Y; at or above
 `structure.rsa_threshold` (0.25) a site counts as exposed and so reachable by
 a kinase. `structure_metrics` then reports what share of each tool's predicted
-sites is exposed, next to the same figure for the known sites. Only proteins
-whose id is a UniProt accession have a model under that name, so PhosPhAt's
-AGI codes come out as `no_alphafold_model` in `rsa_report.json`; raise
+sites is exposed, next to the same figure for the known sites. Raise
 `structure.max_proteins` for wider coverage, at the cost of more downloads.
+
+AlphaFold DB is keyed by UniProt accession. EPSD and dbPSP already use those,
+and PhosPhAt's AGI codes are translated first: `download_id_map` asks UniProt
+for every Arabidopsis entry with its Araport cross-reference and writes
+`data/raw/phosphat/id_map.tsv`. A reviewed (Swiss-Prot) entry wins when one
+locus maps to several accessions, and `AT1G01010.1` falls back to the locus
+`AT1G01010` when the isoform itself is not listed. Another dataset can get the
+same treatment by adding an `id_map` block under `sources.<dataset>`, with any
+TSV that has an accession column and a column of ids.
+
+A model follows the UniProt sequence, which is not always the isoform the
+dataset used. The two sequences are aligned and only positions that carry the
+same residue in both are reported, so a site is never scored at a shifted
+position; `rsa.tsv` records whether a protein needed alignment and how much of
+it matched. A protein below `--min-identity` (0.8) is skipped. Pass
+`--no-align` to require identical sequences instead.
+
+`rsa_report.json` says what happened to each protein: `no_uniprot_accession`
+counts ids that could not be translated, `no_alphafold_model` the accessions
+AlphaFold does not hold, `low_sequence_identity` and
+`model_sequence_mismatch` the proteins whose sequence is too far from the
+model, and `examples` shows the first few. `structure.max_proteins` counts
+proteins that worked, not attempts, so misses do not eat into the budget.
+
+To see the coverage for one dataset before running everything:
+
+```bash
+snakemake --profile profiles/truba results/phosphat/structure/rsa.tsv
+cat results/phosphat/structure/rsa_report.json
+```
+
+The metric compares the two tools on the same sites, so partial coverage is
+still a fair comparison as long as you report `proteins_with_structure` and
+`sites` next to it. If a dataset ends up with only a handful of proteins,
+leave it out of this metric rather than reporting a figure drawn from a few
+proteins.
 
 **Malformed input** (proposal 12). `robustness_cases` builds eight inputs: a
 valid control, an empty file, a file with no header, bytes that are not FASTA,
@@ -190,6 +224,19 @@ whole team's tools, so they need the other members' results too. The workflow
 writes `results/metrics_per_protein.tsv`, one row per tool, dataset and
 protein, which is the paired input those tests take. A Friedman test needs at
 least three tools, so it cannot be run on these two alone.
+
+## Changing the code after a run
+
+Snakemake watches the rules, not the scripts in `src/`, so editing a script
+does not by itself re-run anything. After pulling changes that touch a script,
+re-run the rules you want with `--forcerun`, for example:
+
+```bash
+snakemake --profile profiles/truba --forcerun structure_rsa
+```
+
+That is also why pulling new metric code cannot disturb a prediction run that
+is already finished or queued.
 
 ## Tests
 

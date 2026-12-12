@@ -29,6 +29,27 @@ rule download_reference:
         "python {SRC}/fetch.py {params.src} --out {output} 2> {log}"
 
 
+rule download_id_map:
+    """Protein id -> UniProt accession, for the solvent-accessibility metric."""
+    output:
+        f"{RAW}/{{dataset}}/id_map.tsv",
+    params:
+        src=lambda w: fetch_args(id_map_cfg(w.dataset).get("url"),
+                                 id_map_cfg(w.dataset).get("local_path")),
+        id_col=lambda w: (f"--id-column {shlex_quote(id_map_cfg(w.dataset)['id_column'])}"
+                          if id_map_cfg(w.dataset).get("id_column") else ""),
+        acc_col=lambda w: (
+            f"--accession-column {shlex_quote(id_map_cfg(w.dataset)['accession_column'])}"
+            if id_map_cfg(w.dataset).get("accession_column") else ""),
+    log:
+        "logs/download_id_map/{dataset}.log",
+    conda:
+        "../envs/prep.yaml"
+    shell:
+        "python {SRC}/fetch_id_map.py {params.src} --out {output}"
+        " {params.id_col} {params.acc_col} 2> {log}"
+
+
 rule prepare_dataset:
     """Runs locally because proteins without a sequence are fetched from UniProt."""
     input:
