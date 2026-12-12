@@ -131,7 +131,37 @@ tools:
       runtime: 240
 
 # ---------------------------------------------------------------------------
-# Evaluation (benchmark design, section 1)
+# Evaluation (proposal section 1)
 # ---------------------------------------------------------------------------
 evaluation:
+  # Score at or above this counts as a predicted site, for the metrics that
+  # need a decision (sensitivity, specificity, precision, accuracy, F1, MCC).
   threshold: 0.5
+
+# Metric 2: batch wall-clock time and throughput, measured with repeats as the
+# statistical analysis plan asks. Each tool runs once to warm up and then
+# `repeats` times on the same batch; the medians are reported. Set enable to
+# false to skip it: it costs about (warmup + repeats) GPU runs per tool and
+# dataset, on top of the full prediction run.
+timing:
+  enable: true
+  batch_size: 200   # sequences in the fixed batch
+  repeats: 3        # measured runs, 3 to 5 per the plan
+  warmup: 1         # warm-up runs, measured but left out of the medians
+
+# Metric 11: is the predicted site reachable on the folded protein? Downloads
+# AlphaFold models and computes the relative solvent accessibility (RSA) of
+# every S/T/Y. Only proteins whose id is a UniProt accession have a model, so
+# PhosPhAt's AGI codes are reported as missing.
+structure:
+  enable: true
+  rsa_threshold: 0.25   # RSA at or above this counts as solvent exposed
+  max_proteins: 200     # structures per dataset; null or 0 = all
+  model_version: 4      # AlphaFold DB model version
+
+# Metric 12: behaviour on malformed input, scored in the proposal's tiers.
+robustness:
+  enable: true
+  n_good: 3             # valid sequences next to the corrupted entry
+  long_length: 6000     # length of the over-long test sequence
+  timeout: 900          # seconds before a run counts as frozen (tier 3)

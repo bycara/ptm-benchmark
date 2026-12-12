@@ -32,3 +32,19 @@ DMV = TOOL_CFG["deepmvp"]
 
 def repo_dir(tool):
     return f"{RES}/tools/{tool}/repo"
+
+
+def concat_tsv(paths, out_path):
+    """Concatenate TSV files that share a header."""
+    with open(out_path, "w") as out:
+        for i, f in enumerate(paths):
+            with open(f) as fh:
+                lines = fh.readlines()
+            out.writelines(lines if i == 0 else lines[1:])
+
+
+def tool_input_fasta(wildcards):
+    """The FASTA each tool actually reads: MTPrompt-PTM gets the windowed one."""
+    if wildcards.tool == "mtprompt":
+        return f"{OUT}/{wildcards.dataset}/mtprompt/input/chunks.fasta"
+    return f"{PROC}/{wildcards.dataset}/proteins.fasta"

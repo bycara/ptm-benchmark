@@ -28,6 +28,7 @@ include: "rules/setup.smk"
 include: "rules/deepmvp.smk"
 include: "rules/mtprompt.smk"
 include: "rules/evaluate.smk"
+include: "rules/extra.smk"
 
 
 # Rules that need internet or take seconds run on the login node, not as jobs.
@@ -47,11 +48,31 @@ localrules:
     mtprompt_merge,
     evaluate,
     summary,
+    per_protein_summary,
+    timing_batch_input,
+    timing_summary,
+    structure_rsa,
+    structure_metrics,
+    structure_summary,
+    robustness_cases,
+    robustness_summary,
+
+
+def requested_outputs():
+    """The summary tables, plus the extra metrics that are switched on."""
+    targets = [f"{OUT}/summary.tsv", f"{OUT}/metrics_per_protein.tsv"]
+    if config.get("timing", {}).get("enable", True):
+        targets.append(f"{OUT}/timing_summary.tsv")
+    if config.get("structure", {}).get("enable", True):
+        targets.append(f"{OUT}/structure_summary.tsv")
+    if config.get("robustness", {}).get("enable", True):
+        targets.append(f"{OUT}/robustness_summary.tsv")
+    return targets
 
 
 rule all:
     input:
-        f"{OUT}/summary.tsv",
+        requested_outputs(),
 
 
 rule prepare_all:

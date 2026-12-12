@@ -1,0 +1,12 @@
+# Structure analysis for the solvent-accessibility metric. Kept apart from
+# prep.yaml so that adding Biopython does not change the environment of the
+# preprocessing rules (which would make Snakemake rerun the predictions).
+name: ptm-structure
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - biopython=1.84
+  - pandas=2.2
+  - numpy=1.26

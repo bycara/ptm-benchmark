@@ -2,8 +2,8 @@
 
 This workflow covers the DeepMVP and MTPrompt-PTM part of the benchmark. It
 downloads EPSD, dbPSP and PhosPhAt, builds a FASTA and a label file for each,
-runs both tools on TRUBA GPU nodes through Slurm, and writes the ten metrics
-from the benchmark design.
+runs both tools on TRUBA GPU nodes through Slurm, and writes the metrics of
+the proposal.
 
 Anything in `<ANGLE_BRACKETS>` is a placeholder for your own TRUBA details.
 Check partition names and the cores-per-GPU rules against
@@ -93,6 +93,18 @@ conda activate snakemake
 snakemake --profile profiles/truba
 ```
 
+The extra metrics can be run on their own once the predictions are done, and
+none of them re-runs a prediction:
+
+```bash
+snakemake --profile profiles/truba results/timing_summary.tsv
+snakemake --profile profiles/truba results/structure_summary.tsv
+snakemake --profile profiles/truba results/robustness_summary.tsv
+```
+
+`structure_summary.tsv` downloads from AlphaFold, so it runs on the login
+node; the other two submit short GPU jobs.
+
 Check jobs with `squeue -u $USER`. Slurm logs go to `.snakemake/slurm_logs/`,
 tool logs to `logs/`.
 
@@ -107,7 +119,13 @@ tool logs to `logs/`.
 | `results/<dataset>/<tool>/metrics.json` | the ten metrics, overall and per residue |
 | `results/<dataset>/<tool>/profile/` | GNU time report, `nvidia-smi` samples, host and GPU name |
 | `results/<dataset>/<tool>/benchmark.tsv` | Snakemake's own time and memory record |
+| `results/<dataset>/<tool>/metrics_per_protein.tsv` | the same metrics per protein, as paired samples for the statistical tests |
+| `results/<dataset>/<tool>/timing/` | batch timing runs and their medians |
+| `results/<dataset>/structure/rsa.tsv` | solvent accessibility of every S/T/Y with a structure |
+| `results/<dataset>/<tool>/structure_metrics.tsv` | how many predicted sites are on the surface |
+| `results/robustness/<tool>/robustness.tsv` | behaviour on each malformed input, with its tier |
 | `results/summary.tsv` | all tools, datasets and residues in one table |
+| `results/metrics_per_protein.tsv`, `results/timing_summary.tsv`, `results/structure_summary.tsv`, `results/robustness_summary.tsv` | the same, collected across tools and datasets |
 
 ## How each piece works
 
@@ -131,11 +149,47 @@ longer than 1024 residues, so those are split into overlapping 1022-residue
 windows and each site keeps the score from the window where it is farthest
 from a cut. Its scores are rounded to 3 decimals by the tool itself.
 
-**Metrics.** Threshold-based metrics use `evaluation.threshold` (0.5).
-AUPRC is the trapezoidal area under the precision-recall curve, as in the
-design; average precision is reported next to it. Wall-clock time and peak
-RAM come from GNU time, peak VRAM from `nvidia-smi` sampled every second.
+**Quality metrics** (proposal 4 to 10) use `evaluation.threshold` (0.5) where
+a decision is needed. AUROC and MCC need no threshold. AUPRC and average
+precision are still reported, although the updated proposal dropped AUPRC.
 Residues a tool did not score are counted in `unscored`.
+
+**Cost metrics** (proposal 1 to 3). The full prediction run is profiled:
+wall-clock time and peak RAM from GNU time, peak VRAM from `nvidia-smi`
+sampled every second, and throughput as sequences and sites per second. For
+the batch-level comparison the statistical plan asks for, the `timing` rules
+run each tool on a fixed batch (`timing.batch_size`, 200 sequences) once as a
+warm-up and then `timing.repeats` times, and report the medians. That costs
+about four extra GPU runs per tool and dataset; set `timing.enable: false` to
+skip it.
+
+**Solvent accessibility** (proposal 11). `structure_rsa` downloads the
+AlphaFold model of each protein, runs Shrake-Rupley on it, and records the
+relative solvent accessibility (RSA) of every S/T/Y; at or above
+`structure.rsa_threshold` (0.25) a site counts as exposed and so reachable by
+a kinase. `structure_metrics` then reports what share of each tool's predicted
+sites is exposed, next to the same figure for the known sites. Only proteins
+whose id is a UniProt accession have a model under that name, so PhosPhAt's
+AGI codes come out as `no_alphafold_model` in `rsa_report.json`; raise
+`structure.max_proteins` for wider coverage, at the cost of more downloads.
+
+**Malformed input** (proposal 12). `robustness_cases` builds eight inputs: a
+valid control, an empty file, a file with no header, bytes that are not FASTA,
+and four files that hold valid sequences next to one corrupted entry (empty
+sequence, non-amino-acid characters, an over-long sequence, a duplicate id).
+Each tool is run on all of them with a timeout, and the result is scored in
+the proposal's tiers: 1 when the bad input is reported and the good sequences
+still come out, 2 when it passes unnoticed or the run dies, 3 when the tool
+hangs. The tier is assigned automatically from the exit code, the timeout, the
+rows that came out and whether the tool said anything, and all of that
+evidence is kept in the table, so read `robustness.tsv` and correct the tier
+by hand where the automatic call is wrong.
+
+**Statistical tests.** The Friedman and Wilcoxon tests in the plan compare the
+whole team's tools, so they need the other members' results too. The workflow
+writes `results/metrics_per_protein.tsv`, one row per tool, dataset and
+protein, which is the paired input those tests take. A Friedman test needs at
+least three tools, so it cannot be run on these two alone.
 
 ## Tests
 

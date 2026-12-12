@@ -1,0 +1,271 @@
+"""Tests for the metrics added by the updated proposal.
+
+Throughput and per-protein metrics, batch timing with repeats, solvent
+accessibility, and the malformed-input tiers. No network is used.
+"""
+
+import csv
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+sys.path.insert(0, str(SRC))
+
+from robustness_run import classify, ids_in_outputs  # noqa: E402
+from structure_rsa import MAX_ASA, fetch_model, residue_rows  # noqa: E402
+from timing_batch import median, read_profile  # noqa: E402
+
+
+def run(script, *args):
+    return subprocess.run([sys.executable, str(SRC / script), *map(str, args)],
+                          check=True, capture_output=True, text=True)
+
+
+def read_tsv(path):
+    with open(path) as fh:
+        return list(csv.DictReader(fh, delimiter="\t"))
+
+
+def write_profile(prefix: Path, start=10.0, end=70.0, ram_kb=2048000, gpu=(3, 5003, 4003)):
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    Path(str(prefix) + ".meta").write_text(
+        f"host=n1\ngpu_name=NVIDIA A100\nstart={start}\nend={end}\nexit_code=0\n")
+    Path(str(prefix) + ".time.txt").write_text(
+        f"\tMaximum resident set size (kbytes): {ram_kb}\n")
+    Path(str(prefix) + ".gpu.csv").write_text(
+        "".join(f"t{i}, 0, {v}, 50\n" for i, v in enumerate(gpu)))
+
+
+# ---------------------------------------------------------------------------
+# throughput and per-protein metrics
+# ---------------------------------------------------------------------------
+
+def test_evaluate_reports_throughput_and_per_protein(tmp_path):
+    labels = tmp_path / "labels.tsv"
+    labels.write_text("protein\tposition\tresidue\tlabel\n"
+                      "A\t2\tS\t1\nA\t4\tT\t0\nB\t2\tS\t0\nB\t5\tY\t1\n")
+    preds = tmp_path / "pred.tsv"
+    preds.write_text("protein\tposition\tresidue\tscore\n"
+                     "A\t2\tS\t0.9\nA\t4\tT\t0.1\nB\t2\tS\t0.8\nB\t5\tY\t0.7\n")
+    fasta = tmp_path / "in.fasta"
+    fasta.write_text(">A\nMSKT\n>B\nMSKTY\n")
+    write_profile(tmp_path / "run")
+    run("evaluate.py", "--labels", labels, "--predictions", preds, "--tool", "t",
+        "--dataset", "d", "--profile-prefix", tmp_path / "run",
+        "--input-fasta", fasta, "--out-per-protein", tmp_path / "pp.tsv",
+        "--out-json", tmp_path / "m.json", "--out-tsv", tmp_path / "m.tsv")
+
+    res = json.loads((tmp_path / "m.json").read_text())["resources"]
+    assert res["wall_clock_s"] == 60.0
+    assert res["n_sequences"] == 2
+    assert res["n_sites_scored"] == 4
+    assert res["sequences_per_s"] == pytest.approx(2 / 60.0, rel=1e-3)
+    assert res["sites_per_s"] == pytest.approx(4 / 60.0, rel=1e-2)
+
+    per_protein = read_tsv(tmp_path / "pp.tsv")
+    assert [r["protein"] for r in per_protein] == ["A", "B"]
+    assert all(r["tool"] == "t" and r["dataset"] == "d" for r in per_protein)
+    assert int(per_protein[0]["n"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# batch timing
+# ---------------------------------------------------------------------------
+
+def test_read_profile_and_median(tmp_path):
+    write_profile(tmp_path / "run1", start=1.0, end=3.5, ram_kb=1024000)
+    got = read_profile(tmp_path / "run1")
+    assert got["wall_clock_s"] == 2.5
+    assert got["peak_ram_mb"] == 1000.0
+    assert got["peak_gpu_mem_mib"] == 5003.0
+    assert got["gpu_baseline_mib"] == 3.0
+    assert median([3.0, 1.0, None, 2.0]) == 2.0
+    assert median([None]) is None
+
+
+def test_timing_batch_runs_warmup_and_repeats(tmp_path):
+    fasta = tmp_path / "batch.fasta"
+    fasta.write_text(">A\nMSK\n>B\nMST\n>C\nMSY\n")
+    tool = tmp_path / "tool.py"
+    tool.write_text("import sys, pathlib\n"
+                    "out = pathlib.Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)\n"
+                    "(out / 'done.txt').write_text('ok')\n")
+    out_dir = tmp_path / "timing"
+    run("timing_batch.py", "--out-dir", out_dir, "--label", "x", "--dataset", "d",
+        "--input-fasta", fasta, "--repeats", 2, "--warmup", 1,
+        "--", sys.executable, str(tool), "{out}")
+
+    runs = read_tsv(out_dir / "timing_runs.tsv")
+    assert [r["run"] for r in runs] == ["warmup", "run1", "run2"]
+    assert [r["warmup"] for r in runs] == ["1", "0", "0"]
+    assert all(r["n_sequences"] == "3" for r in runs)
+
+    summary = read_tsv(out_dir / "timing_summary.tsv")[0]
+    assert summary["tool"] == "x" and summary["repeats"] == "2"
+    assert float(summary["median_wall_clock_s"]) > 0
+    assert float(summary["median_sequences_per_s"]) > 0
+    # the per-run output directories are cleaned up by default
+    assert not (out_dir / "run1").exists()
+
+
+def test_timing_batch_rejects_missing_placeholder(tmp_path):
+    fasta = tmp_path / "b.fasta"
+    fasta.write_text(">A\nMS\n")
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        run("timing_batch.py", "--out-dir", tmp_path / "t", "--label", "x",
+            "--input-fasta", fasta, "--", "echo", "hello")
+    assert "{out}" in exc.value.stderr
+
+
+# ---------------------------------------------------------------------------
+# solvent accessibility
+# ---------------------------------------------------------------------------
+
+def pdb_atom(serial, name, res, seq, xyz, bfactor, element):
+    x, y, z = xyz
+    return (f"ATOM  {serial:5d} {name:^4s} {res:3s} A{seq:4d}    "
+            f"{x:8.3f}{y:8.3f}{z:8.3f}{1.0:6.2f}{bfactor:6.2f}          {element:>2s}")
+
+
+def write_pdb(path, residues):
+    """residues: list of (resname, seq, bfactor); one well-separated CB each."""
+    lines, serial = [], 1
+    for i, (res, seq, b) in enumerate(residues):
+        base = i * 40.0
+        for name, element, offset in [("N", "N", 0.0), ("CA", "C", 1.5), ("CB", "C", 3.0)]:
+            lines.append(pdb_atom(serial, name, res, seq, (base + offset, 0.0, 0.0), b, element))
+            serial += 1
+    lines.append("END")
+    path.write_text("\n".join(lines) + "\n")
+
+
+def test_residue_rows_computes_rsa(tmp_path):
+    pdb = tmp_path / "model.pdb"
+    write_pdb(pdb, [("SER", 1, 90.0), ("ALA", 2, 80.0), ("TYR", 3, 70.0)])
+    rows, problem = residue_rows(pdb, "P1", "SAY", set("STY"), 0.25)
+    assert problem is None
+    assert [r["position"] for r in rows] == [1, 3]        # alanine is not scored
+    assert [r["residue"] for r in rows] == ["S", "Y"]
+    assert rows[0]["plddt"] == 90.0
+    assert rows[0]["sasa"] > 0
+    assert rows[0]["rsa"] == pytest.approx(rows[0]["sasa"] / MAX_ASA["S"], rel=1e-3)
+    assert rows[0]["exposed"] == 1                         # an isolated residue is exposed
+
+
+def test_residue_rows_detects_sequence_mismatch(tmp_path):
+    pdb = tmp_path / "model.pdb"
+    write_pdb(pdb, [("SER", 1, 90.0)])
+    rows, problem = residue_rows(pdb, "P1", "AAA", set("STY"), 0.25)
+    assert rows == [] and "mismatch" in problem
+
+
+def test_fetch_model_remembers_a_missing_structure(tmp_path):
+    (tmp_path / "AF-P00000-F1.missing").write_text("404\n")
+    assert fetch_model("P00000", tmp_path, 4) is None      # no request is made
+    (tmp_path / "AF-P12345-F1.pdb").write_text("ATOM\n")
+    assert fetch_model("P12345", tmp_path, 4) == tmp_path / "AF-P12345-F1.pdb"
+
+
+def test_structure_metrics(tmp_path):
+    rsa = tmp_path / "rsa.tsv"
+    rsa.write_text("protein\tposition\tresidue\tsasa\trsa\tplddt\texposed\n"
+                   "A\t2\tS\t80\t0.52\t95\t1\n"
+                   "A\t4\tT\t5\t0.03\t90\t0\n"
+                   "B\t2\tS\t60\t0.39\t85\t1\n")       # B5 has no structure
+    labels = tmp_path / "labels.tsv"
+    labels.write_text("protein\tposition\tresidue\tlabel\n"
+                      "A\t2\tS\t1\nA\t4\tT\t0\nB\t2\tS\t0\nB\t5\tY\t1\n")
+    preds = tmp_path / "pred.tsv"
+    preds.write_text("protein\tposition\tresidue\tscore\n"
+                     "A\t2\tS\t0.9\nA\t4\tT\t0.8\nB\t2\tS\t0.1\nB\t5\tY\t0.9\n")
+    run("structure_metrics.py", "--rsa", rsa, "--labels", labels, "--predictions", preds,
+        "--tool", "t", "--dataset", "d", "--threshold", 0.5,
+        "--out-tsv", tmp_path / "s.tsv", "--out-json", tmp_path / "s.json")
+    row = json.loads((tmp_path / "s.json").read_text())
+    assert row["sites_with_structure"] == 3
+    assert row["predicted_site_n"] == 2                  # A2 and A4
+    assert row["predicted_site_exposed"] == 1            # only A2 is on the surface
+    assert row["predicted_but_buried"] == 1
+    assert row["frac_predicted_but_buried"] == 0.5
+    assert row["known_site_n"] == 1 and row["known_site_frac_exposed"] == 1.0
+
+
+# ---------------------------------------------------------------------------
+# malformed input
+# ---------------------------------------------------------------------------
+
+MIXED = {"name": "bad_characters", "kind": "mixed", "good_ids": ["A", "B"],
+         "corrupt_ids": ["CORRUPT"]}
+WHOLE = {"name": "empty_file", "kind": "whole_file", "good_ids": [], "corrupt_ids": []}
+
+
+@pytest.mark.parametrize("case,exit_code,timed_out,good,corrupt,said,tier", [
+    (MIXED, 0, True, False, False, False, 3),    # hangs
+    (MIXED, 1, False, True, False, True, 1),     # reported, good results kept
+    (MIXED, 0, False, True, False, True, 1),     # warned and skipped the bad entry
+    (MIXED, 0, False, True, True, False, 2),     # scored the bad entry silently
+    (MIXED, 1, False, False, False, True, 2),    # died, good results lost
+    (WHOLE, 1, False, False, False, True, 1),    # said the file is unusable
+    (WHOLE, 0, False, False, False, False, 2),   # accepted an empty file silently
+    (WHOLE, 1, False, False, False, False, 2),   # died without a word
+])
+def test_classify_tiers(case, exit_code, timed_out, good, corrupt, said, tier):
+    assert classify(case, exit_code, timed_out, good, corrupt, said)[0] == tier
+
+
+def test_ids_in_outputs_reads_tsv_and_csv(tmp_path):
+    (tmp_path / "site_prediction.tsv").write_text("protein\tpos\nA\t1\n")
+    (tmp_path / "Phosphorylation_S_test_output.csv").write_text(",prot_id,position\n0,B,2\n")
+    assert ids_in_outputs(tmp_path, ["*.tsv", "*.csv"], ["protein", "prot_id"]) == {"A", "B"}
+
+
+def test_robustness_cases_and_run(tmp_path):
+    good = tmp_path / "good.fasta"
+    good.write_text(">A\nMSKTY\n>B\nMSTYK\n>C\nMSSTY\n")
+    cases_dir = tmp_path / "cases"
+    run("robustness_cases.py", "--good-fasta", good, "--out-dir", cases_dir,
+        "--n-good", 2, "--long-length", 100)
+    cases = json.loads((cases_dir / "cases.json").read_text())
+    names = [c["name"] for c in cases]
+    assert names == ["control", "empty_file", "no_header", "not_fasta", "empty_sequence",
+                     "bad_characters", "very_long", "duplicate_ids"]
+    assert (cases_dir / "empty_file.fasta").read_text() == ""
+    assert "CORRUPT_CHARS" in (cases_dir / "bad_characters.fasta").read_text()
+
+    # A stand-in tool that rejects non-amino-acid letters and scores the rest.
+    tool = tmp_path / "tool.py"
+    tool.write_text(
+        "import sys, pathlib\n"
+        "src, out = sys.argv[1], pathlib.Path(sys.argv[2])\n"
+        "out.mkdir(parents=True, exist_ok=True)\n"
+        "seqs, cur = {}, None\n"
+        "for line in open(src, errors='replace'):\n"
+        "    line = line.strip()\n"
+        "    if line.startswith('>'): cur = line[1:]; seqs[cur] = ''\n"
+        "    elif cur: seqs[cur] += line\n"
+        "if not seqs: sys.exit('error: no FASTA records found')\n"
+        "rows = []\n"
+        "for name, seq in seqs.items():\n"
+        "    if set(seq) - set('ACDEFGHIKLMNPQRSTVWY'):\n"
+        "        print('warning: skipping ' + name + ', invalid characters'); continue\n"
+        "    rows.append((name, len(seq)))\n"
+        "with open(out / 'site_prediction.tsv', 'w') as fh:\n"
+        "    fh.write('protein\\tpos\\n')\n"
+        "    for name, n in rows: fh.write(name + '\\t' + str(n) + '\\n')\n")
+    out_dir = tmp_path / "rob"
+    run("robustness_run.py", "--cases", cases_dir / "cases.json", "--tool", "demo",
+        "--out-dir", out_dir, "--timeout", 60,
+        "--", sys.executable, str(tool), "{input}", "{out}")
+
+    rows = {r["case"]: r for r in read_tsv(out_dir / "robustness.tsv")}
+    assert rows["control"]["tier"] == "1"
+    assert rows["bad_characters"]["tier"] == "1"      # warned, good sequences survived
+    assert rows["empty_file"]["tier"] == "1"          # refused with a message
+    assert rows["very_long"]["tier"] == "2"           # scored silently
+    assert rows["WORST"]["tier"] == "2"
+    assert (out_dir / "control" / "tool_output.log").exists()
