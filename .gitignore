@@ -3,10 +3,31 @@ __pycache__/
 *.pyc
 .snakemake/
 logs/
-# downloads, tool checkouts, model weights and caches
+
+# Downloads, tool checkouts, model weights, AlphaFold structures and caches
 data/raw/
 resources/
-# per-run outputs (keep summary/metrics if you want them in git)
-results/*/*/raw/
-results/*/*/input/
-results/*/*/profile/*.gpu.csv
+
+# Prepared datasets: the big files are regenerable, keep only the report
+data/processed/**
+!data/processed/**/
+!data/processed/**/prep_report.json
+
+# Results: ignore everything, then re-include only the small final outputs
+results/**
+!results/**/
+!results/**/summary.tsv
+!results/**/metrics.json
+!results/**/metrics.tsv
+!results/**/metrics_per_protein.tsv
+!results/**/timing_runs.tsv
+!results/**/timing_summary.tsv
+!results/**/structure_metrics.json
+!results/**/structure_metrics.tsv
+!results/**/structure_summary.tsv
+!results/**/robustness.tsv
+!results/**/robustness_summary.tsv
+!results/**/rsa_report.json
+!results/**/cases.json
+!results/**/*.time.txt
+!results/**/run.meta
