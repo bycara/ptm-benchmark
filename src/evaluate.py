@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Score one tool on one dataset with the ten metrics of the benchmark design.
+"""Score one tool on one dataset on the quality and cost metrics of the proposal.
 
-Predictive metrics (3-10) are computed on every S/T/Y residue in labels.tsv,
-overall and per residue. Resource metrics (1-2) come from the files written by
-profile_run.sh. Residues that the tool did not score are counted under
-"unscored" and left out of the predictive metrics.
+Predictive metrics (sensitivity to AUROC) are computed on every S/T/Y residue
+in labels.tsv, overall and per residue. Residues the tool did not score are
+counted under "unscored" and left out. Resource metrics (wall-clock time,
+throughput, peak RAM and VRAM) come from the files written by profile_run.sh;
+for a batch-level comparison with repeats use timing_batch.py instead.
+
+With --out-per-protein it also writes one row per protein, which is what the
+Friedman and Wilcoxon tests of the statistical plan need as paired samples.
 """
 
 from __future__ import annotations
@@ -53,6 +57,16 @@ def predictive_metrics(y: np.ndarray, s: np.ndarray, threshold: float) -> dict:
     }
 
 
+def count_fasta_records(path: str | None) -> int | None:
+    if not path:
+        return None
+    n = 0
+    with open(path) as fh:
+        for line in fh:
+            n += line.startswith(">")
+    return n
+
+
 def resource_metrics(prefix: str | None) -> dict:
     out: dict = {"wall_clock_s": None, "peak_ram_mb": None, "peak_gpu_mem_mib": None,
                  "gpu_baseline_mib": None, "gpu_name": None, "host": None}
@@ -90,6 +104,9 @@ def main() -> None:
     ap.add_argument("--tool", required=True)
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--profile-prefix", default=None)
+    ap.add_argument("--input-fasta", default=None,
+                    help="the FASTA the tool actually read, for throughput")
+    ap.add_argument("--out-per-protein", default=None)
     ap.add_argument("--threshold", type=float, default=0.5)
     ap.add_argument("--out-json", required=True)
     ap.add_argument("--out-tsv", required=True)
@@ -101,6 +118,16 @@ def main() -> None:
     df = labels.merge(preds[["protein", "position", "score"]], on=["protein", "position"], how="left")
 
     res = resource_metrics(args.profile_prefix)
+
+    # Throughput (proposal metric 2): sequences and sites handled per second.
+    n_seq = count_fasta_records(args.input_fasta)
+    n_scored = int(df["score"].notna().sum())
+    wall = res.get("wall_clock_s")
+    res["n_sequences"] = n_seq
+    res["n_sites_scored"] = n_scored
+    res["sequences_per_s"] = round(n_seq / wall, 4) if n_seq and wall else None
+    res["sites_per_s"] = round(n_scored / wall, 4) if wall else None
+
     rows = []
     groups = [("ALL", df)] + [(r, df[df["residue"] == r]) for r in sorted(df["residue"].unique())]
     for name, sub in groups:
@@ -119,6 +146,18 @@ def main() -> None:
     first = ["tool", "dataset", "residue"]
     table = table[first + [c for c in table.columns if c not in first]]
     table.to_csv(args.out_tsv, sep="\t", index=False)
+
+    if args.out_per_protein:
+        per_protein = []
+        for protein, sub in df.dropna(subset=["score"]).groupby("protein", sort=True):
+            m = predictive_metrics(sub["label"].to_numpy(int), sub["score"].to_numpy(float),
+                                   args.threshold)
+            m.update({"tool": args.tool, "dataset": args.dataset, "protein": protein})
+            per_protein.append(m)
+        cols = ["tool", "dataset", "protein"]
+        pp = pd.DataFrame(per_protein)
+        pp = pp[cols + [c for c in pp.columns if c not in cols]]
+        pp.to_csv(args.out_per_protein, sep="\t", index=False)
 
 
 if __name__ == "__main__":

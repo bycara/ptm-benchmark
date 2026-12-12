@@ -1,0 +1,286 @@
+# Metrics added by the updated proposal:
+#   2   throughput, measured on a fixed batch with repeats (timing_* rules)
+#   11  solvent accessibility of predicted sites (structure_* rules)
+#   12  behaviour on malformed input (robustness_* rules)
+#
+# These rules only read the prediction outputs or run the tools on small extra
+# inputs, so they never invalidate a prediction run that is already done.
+
+TIMING = config.get("timing", {})
+STRUCT = config.get("structure", {})
+ROBUST = config.get("robustness", {})
+
+
+# --------------------------------------------------------------------------
+# Metric 2: batch wall-clock time and throughput, warm-up plus repeats
+# --------------------------------------------------------------------------
+
+rule timing_batch_input:
+    input:
+        tool_input_fasta,
+    output:
+        f"{OUT}/{{dataset}}/{{tool}}/timing/batch.fasta",
+    params:
+        n=TIMING.get("batch_size", 200),
+    log:
+        "logs/timing_batch_input/{dataset}_{tool}.log",
+    conda:
+        "../envs/prep.yaml"
+    shell:
+        "python {SRC}/subset_fasta.py --fasta {input} --out {output} -n {params.n} 2> {log}"
+
+
+rule timing_deepmvp:
+    input:
+        fasta=f"{OUT}/{{dataset}}/deepmvp/timing/batch.fasta",
+        repo=f"{RES}/tools/deepmvp/repo.ok",
+        models=f"{RES}/models/deepmvp_phospho/models.ok",
+    output:
+        runs=f"{OUT}/{{dataset}}/deepmvp/timing/timing_runs.tsv",
+        summary=f"{OUT}/{{dataset}}/deepmvp/timing/timing_summary.tsv",
+    params:
+        repo=repo_dir("deepmvp"),
+        repeats=TIMING.get("repeats", 3),
+        warmup=TIMING.get("warmup", 1),
+    log:
+        "logs/timing_deepmvp/{dataset}.log",
+    threads: DMV["slurm"]["cpus"]
+    resources:
+        slurm_partition=DMV["slurm"]["partition"],
+        nodes=DMV["slurm"].get("nodes", 1),
+        gres=f"gpu:{DMV['slurm']['gpus']}",
+        cpus_per_task=DMV["slurm"]["cpus"],
+        mem_mb=DMV["slurm"]["mem_mb"],
+        runtime=DMV["slurm"]["runtime"],
+    conda:
+        "../envs/deepmvp.yaml"
+    shell:
+        """
+        (
+        export LD_LIBRARY_PATH="${{CONDA_PREFIX:-}}/lib:${{LD_LIBRARY_PATH:-}}"
+        export TF_FORCE_GPU_ALLOW_GROWTH=true
+        python {SRC}/timing_batch.py --out-dir $(dirname {output.summary}) --label deepmvp \
+            --dataset {wildcards.dataset} --input-fasta {input.fasta} \
+            --repeats {params.repeats} --warmup {params.warmup} -- \
+            python {params.repo}/DeepMVP.py predict -m $(dirname {input.models}) \
+                -d {input.fasta} -t 2 -o '{{out}}'
+        ) > {log} 2>&1
+        """
+
+
+rule timing_mtprompt:
+    input:
+        fasta=f"{OUT}/{{dataset}}/mtprompt/timing/batch.fasta",
+        repo=f"{RES}/tools/mtprompt/repo.ok",
+        ckpt=MTP["checkpoint_path"],
+        cache=f"{RES}/cache/mtprompt_weights.ok",
+    output:
+        runs=f"{OUT}/{{dataset}}/mtprompt/timing/timing_runs.tsv",
+        summary=f"{OUT}/{{dataset}}/mtprompt/timing/timing_summary.tsv",
+    params:
+        repo=repo_dir("mtprompt"),
+        types=" ".join(MTP_TYPES),
+        repeats=TIMING.get("repeats", 3),
+        warmup=TIMING.get("warmup", 1),
+        torch_home=f"{RES}/cache/torch",
+        hf_home=f"{RES}/cache/huggingface",
+    log:
+        "logs/timing_mtprompt/{dataset}.log",
+    threads: MTP["slurm"]["cpus"]
+    resources:
+        slurm_partition=MTP["slurm"]["partition"],
+        nodes=MTP["slurm"].get("nodes", 1),
+        gres=f"gpu:{MTP['slurm']['gpus']}",
+        cpus_per_task=MTP["slurm"]["cpus"],
+        mem_mb=MTP["slurm"]["mem_mb"],
+        runtime=MTP["slurm"]["runtime"],
+    conda:
+        "../envs/mtprompt.yaml"
+    shell:
+        """
+        (
+        export TORCH_HOME=$(realpath {params.torch_home}) HF_HOME=$(realpath {params.hf_home})
+        export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+        python {SRC}/timing_batch.py --out-dir $(dirname {output.summary}) --label mtprompt \
+            --dataset {wildcards.dataset} --input-fasta {input.fasta} \
+            --repeats {params.repeats} --warmup {params.warmup} -- \
+            bash {SRC}/run_mtprompt.sh {params.repo} {input.ckpt} {input.fasta} \
+                '{{out}}' {params.types}
+        ) > {log} 2>&1
+        """
+
+
+rule timing_summary:
+    input:
+        expand(f"{OUT}/{{dataset}}/{{tool}}/timing/timing_summary.tsv",
+               dataset=DATASETS, tool=TOOLS),
+    output:
+        f"{OUT}/timing_summary.tsv",
+    run:
+        concat_tsv(input, output[0])
+
+
+# --------------------------------------------------------------------------
+# Metric 11: is the predicted site reachable on the folded protein?
+# --------------------------------------------------------------------------
+
+rule structure_rsa:
+    """Downloads AlphaFold models, so it runs on the login node."""
+    input:
+        fasta=f"{PROC}/{{dataset}}/proteins.fasta",
+    output:
+        rsa=f"{OUT}/{{dataset}}/structure/rsa.tsv",
+        report=f"{OUT}/{{dataset}}/structure/rsa_report.json",
+    params:
+        cache=f"{RES}/alphafold",
+        threshold=STRUCT.get("rsa_threshold", 0.25),
+        max_proteins=STRUCT.get("max_proteins", 200),
+        version=STRUCT.get("model_version", 4),
+    log:
+        "logs/structure_rsa/{dataset}.log",
+    conda:
+        "../envs/structure.yaml"
+    shell:
+        "python {SRC}/structure_rsa.py --fasta {input.fasta} --out {output.rsa}"
+        " --report {output.report} --cache-dir {params.cache} --residues {RESIDUES}"
+        " --rsa-threshold {params.threshold} --max-proteins {params.max_proteins}"
+        " --model-version {params.version} 2> {log}"
+
+
+rule structure_metrics:
+    input:
+        rsa=f"{OUT}/{{dataset}}/structure/rsa.tsv",
+        labels=f"{PROC}/{{dataset}}/labels.tsv",
+        preds=f"{OUT}/{{dataset}}/{{tool}}/predictions.tsv",
+    output:
+        tsv=f"{OUT}/{{dataset}}/{{tool}}/structure_metrics.tsv",
+        json=f"{OUT}/{{dataset}}/{{tool}}/structure_metrics.json",
+    params:
+        threshold=config["evaluation"]["threshold"],
+    log:
+        "logs/structure_metrics/{dataset}_{tool}.log",
+    conda:
+        "../envs/structure.yaml"
+    shell:
+        "python {SRC}/structure_metrics.py --rsa {input.rsa} --labels {input.labels}"
+        " --predictions {input.preds} --tool {wildcards.tool} --dataset {wildcards.dataset}"
+        " --threshold {params.threshold} --out-tsv {output.tsv} --out-json {output.json}"
+        " 2> {log}"
+
+
+rule structure_summary:
+    input:
+        expand(f"{OUT}/{{dataset}}/{{tool}}/structure_metrics.tsv",
+               dataset=DATASETS, tool=TOOLS),
+    output:
+        f"{OUT}/structure_summary.tsv",
+    run:
+        concat_tsv(input, output[0])
+
+
+# --------------------------------------------------------------------------
+# Metric 12: behaviour on malformed input
+# --------------------------------------------------------------------------
+
+rule robustness_cases:
+    input:
+        f"{PROC}/{DATASETS[0]}/proteins.fasta",
+    output:
+        cases=f"{OUT}/robustness/cases/cases.json",
+    params:
+        n_good=ROBUST.get("n_good", 3),
+        long_length=ROBUST.get("long_length", 6000),
+    log:
+        "logs/robustness/cases.log",
+    conda:
+        "../envs/prep.yaml"
+    shell:
+        "python {SRC}/robustness_cases.py --good-fasta {input}"
+        " --out-dir $(dirname {output.cases}) --n-good {params.n_good}"
+        " --long-length {params.long_length} 2> {log}"
+
+
+rule robustness_deepmvp:
+    input:
+        cases=f"{OUT}/robustness/cases/cases.json",
+        repo=f"{RES}/tools/deepmvp/repo.ok",
+        models=f"{RES}/models/deepmvp_phospho/models.ok",
+    output:
+        f"{OUT}/robustness/deepmvp/robustness.tsv",
+    params:
+        repo=repo_dir("deepmvp"),
+        timeout=ROBUST.get("timeout", 900),
+    log:
+        "logs/robustness/deepmvp.log",
+    threads: DMV["slurm"]["cpus"]
+    resources:
+        slurm_partition=DMV["slurm"]["partition"],
+        nodes=DMV["slurm"].get("nodes", 1),
+        gres=f"gpu:{DMV['slurm']['gpus']}",
+        cpus_per_task=DMV["slurm"]["cpus"],
+        mem_mb=DMV["slurm"]["mem_mb"],
+        runtime=DMV["slurm"]["runtime"],
+    conda:
+        "../envs/deepmvp.yaml"
+    shell:
+        """
+        (
+        export LD_LIBRARY_PATH="${{CONDA_PREFIX:-}}/lib:${{LD_LIBRARY_PATH:-}}"
+        export TF_FORCE_GPU_ALLOW_GROWTH=true
+        python {SRC}/robustness_run.py --cases {input.cases} --tool deepmvp \
+            --out-dir $(dirname {output}) --timeout {params.timeout} -- \
+            python $(realpath {params.repo})/DeepMVP.py predict \
+                -m $(realpath $(dirname {input.models})) -d '{{input}}' -t 2 -o '{{out}}'
+        ) > {log} 2>&1
+        """
+
+
+rule robustness_mtprompt:
+    """Calls test.py directly, so the tiers describe the tool and not our wrapper."""
+    input:
+        cases=f"{OUT}/robustness/cases/cases.json",
+        repo=f"{RES}/tools/mtprompt/repo.ok",
+        ckpt=MTP["checkpoint_path"],
+        cache=f"{RES}/cache/mtprompt_weights.ok",
+    output:
+        f"{OUT}/robustness/mtprompt/robustness.tsv",
+    params:
+        repo=repo_dir("mtprompt"),
+        ptm=MTP["ptm_types"][config["residues"][0]],
+        timeout=ROBUST.get("timeout", 900),
+        torch_home=f"{RES}/cache/torch",
+        hf_home=f"{RES}/cache/huggingface",
+    log:
+        "logs/robustness/mtprompt.log",
+    threads: MTP["slurm"]["cpus"]
+    resources:
+        slurm_partition=MTP["slurm"]["partition"],
+        nodes=MTP["slurm"].get("nodes", 1),
+        gres=f"gpu:{MTP['slurm']['gpus']}",
+        cpus_per_task=MTP["slurm"]["cpus"],
+        mem_mb=MTP["slurm"]["mem_mb"],
+        runtime=MTP["slurm"]["runtime"],
+    conda:
+        "../envs/mtprompt.yaml"
+    shell:
+        """
+        (
+        export TORCH_HOME=$(realpath {params.torch_home}) HF_HOME=$(realpath {params.hf_home})
+        export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+        python $(realpath {SRC})/robustness_run.py --cases $(realpath {input.cases}) \
+            --tool mtprompt --out-dir $(realpath -m $(dirname {output})) \
+            --timeout {params.timeout} --workdir $(realpath {params.repo}) -- \
+            python test.py --config_path config/PTM_config_prompt_tuning_test.yaml \
+                --model_path $(realpath {input.ckpt}) --data_path '{{input}}' \
+                --PTM_type {params.ptm} --save_path '{{out}}'
+        ) > {log} 2>&1
+        """
+
+
+rule robustness_summary:
+    input:
+        expand(f"{OUT}/robustness/{{tool}}/robustness.tsv", tool=TOOLS),
+    output:
+        f"{OUT}/robustness_summary.tsv",
+    run:
+        concat_tsv(input, output[0])
