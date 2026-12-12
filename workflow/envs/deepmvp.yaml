@@ -13,10 +13,11 @@ dependencies:
   - scikit-learn=0.24.2
   - matplotlib=3.4.2
   - biopython=1.78
-  - pyteomics=4.4.2
   - shap=0.39.0
   - cudatoolkit=11.0
   - cudnn=8.0.*
   - time
   - pip:
       - tensorflow==2.4.2
+      # pyteomics 4.4.2 is not on conda-forge; install the same version from PyPI
+      - pyteomics==4.4.2
