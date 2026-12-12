@@ -238,6 +238,45 @@ snakemake --profile profiles/truba --forcerun structure_rsa
 That is also why pulling new metric code cannot disturb a prediction run that
 is already finished or queued.
 
+## Pushing the results back to GitHub
+
+Do not push the whole working copy. `data/raw/`, `resources/` (models and
+AlphaFold structures), `.snakemake/`, `logs/`, the per-site `predictions.tsv`
+and `rsa.tsv` files and the GPU sample logs are all ignored on purpose; they
+are large and every one of them is regenerable from the workflow.
+
+`.gitignore` allowlists only the small final outputs: `results/summary.tsv`,
+`results/metrics_per_protein.tsv`, `results/timing_summary.tsv`,
+`results/structure_summary.tsv`, `results/robustness_summary.tsv`, the
+per-dataset `metrics.{json,tsv}`, `metrics_per_protein.tsv`,
+`structure_metrics.{json,tsv}`, `timing_runs.tsv`, `timing_summary.tsv`,
+`robustness.tsv`, `rsa_report.json`, `cases.json`, the `*.time.txt` profiles,
+`run.meta`, and `data/processed/*/prep_report.json`.
+
+On the login node:
+
+```bash
+cd /arf/scratch/kabaykara/ptm-benchmark
+git fetch origin
+git checkout claude/project-thread-yh3h3z
+git pull --ff-only
+
+# see exactly what would be committed before committing anything
+git add -A results data/processed
+git status --short
+
+git commit -m "Add TRUBA benchmark results"
+git push -u origin claude/project-thread-yh3h3z
+```
+
+`git add -A results data/processed` touches only those two trees, so local
+edits to `config/config.yaml` or `profiles/truba/config.yaml` (your account,
+partitions and conda env directory) stay uncommitted. If you do want those in
+git, check first that no credential or absolute home path is in them.
+
+If a file you want is still ignored, `git check-ignore -v <path>` says which
+rule is hiding it, and `git add -f <path>` overrides it for that one file.
+
 ## Tests
 
 ```bash
