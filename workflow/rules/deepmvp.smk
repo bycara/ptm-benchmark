@@ -19,6 +19,7 @@ rule deepmvp_predict:
     threads: DMV["slurm"]["cpus"]
     resources:
         slurm_partition=DMV["slurm"]["partition"],
+        nodes=DMV["slurm"].get("nodes", 1),
         gres=f"gpu:{DMV['slurm']['gpus']}",
         cpus_per_task=DMV["slurm"]["cpus"],
         mem_mb=DMV["slurm"]["mem_mb"],

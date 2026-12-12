@@ -31,6 +31,27 @@ Edit two files:
 - `config/config.yaml`: GPU partitions, cores, memory and time per tool;
   `sampling.max_proteins` (how many proteins per dataset; `null` = all).
 
+### GPU partitions
+
+See which GPU partitions your account can use:
+
+```bash
+sinfo -s | grep -i cuda
+sacctmgr show assoc user=$USER format=account,partition%30,qos%30
+```
+
+Both tools default to `akya-cuda` (4x V100 16 GB per node). TRUBA rejects a
+GPU job unless it asks for a fixed number of cores per GPU *on one node*:
+10 per GPU on `akya-cuda`, 20 per GPU on `barbun-cuda` (2x P100 16 GB). If you
+switch partitions, change `cpus` with it. `palamut-cuda` and `kolyoz-cuda`
+are only open to some projects.
+
+To test a request by hand before a full run:
+
+```bash
+sbatch -A <TRUBA_ACCOUNT> -p akya-cuda -N 1 --cpus-per-task=10 --gres=gpu:1 -t 5 --wrap="nvidia-smi"
+```
+
 ### DeepMVP models (manual step)
 
 The pretrained models are not in the DeepMVP git repository. Download them
