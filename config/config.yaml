@@ -139,6 +139,32 @@ tools:
       mem_mb: 32000
       runtime: 240
 
+  musitedeep:
+    repo: "https://github.com/duolinwang/MusiteDeep.git"
+    commit: "2e8293c804e09bb6bf62f646a9cfbefbef3072bb"
+    # The pre-trained general models are in the repository, under
+    # MusiteDeep_Keras2.0/MusiteDeep/models (about 430 MB), so the clone is
+    # large and nothing extra has to be downloaded.
+    slurm:
+      partition: "akya-cuda"
+      nodes: 1
+      gpus: 1
+      cpus: 10
+      mem_mb: 16000
+      runtime: 180               # it reloads 5 models for S/T and 25 for Y
+
+  deepphos:
+    repo: "https://github.com/USTC-HIlab/DeepPhos.git"
+    commit: "6f943945c5c6473cb3b9f9caec1cdbf01f2b0a10"
+    # The general S/T and Y models are in the repository, under models/.
+    slurm:
+      partition: "akya-cuda"
+      nodes: 1
+      gpus: 1
+      cpus: 10
+      mem_mb: 16000
+      runtime: 120
+
 # ---------------------------------------------------------------------------
 # Evaluation (proposal section 1)
 # ---------------------------------------------------------------------------
@@ -167,6 +193,14 @@ structure:
   rsa_threshold: 0.25   # RSA at or above this counts as solvent exposed
   max_proteins: 200     # structures per dataset; null or 0 = all
   model_version: 4      # AlphaFold DB model version
+
+# Statistical analysis plan: tests that compare the tools on the same sites.
+# Needs at least two tools and runs on the predictions, so it never touches
+# the GPU.
+statistics:
+  enable: true
+  bootstrap: 2000   # resamples for the AUROC difference interval
+  seed: 42
 
 # Metric 12: behaviour on malformed input, scored in the proposal's tiers.
 robustness:

@@ -29,5 +29,7 @@ results/**
 !results/**/robustness_summary.tsv
 !results/**/rsa_report.json
 !results/**/cases.json
+!results/**/statistics.tsv
+!results/**/statistics.json
 !results/**/*.time.txt
 !results/**/run.meta

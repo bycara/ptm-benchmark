@@ -1,0 +1,28 @@
+# DeepPhos (USTC-HIlab/DeepPhos @ 6f94394). Its requirement.txt pins
+# keras==2.0.0 with a TensorFlow backend; the model builder calls the Keras 1
+# style merge(..., mode="concat"), which only the Keras 2.0 series still
+# carries, so Keras 2.0.8 is the newest version that loads it. TensorFlow 1.15, the
+# last 1.x release, is what it runs on; its GPU wheel uses CUDA 10, which the V100s support.
+name: ptm-deepphos
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.7
+  - pip
+  - cudatoolkit=10.0
+  - cudnn=7.6.*
+  - numpy=1.18.*
+  - scipy=1.7.*
+  - pandas=1.3.*
+  - scikit-learn=1.0.*
+  - matplotlib-base=3.5.*
+  - h5py=2.10.*
+  - time
+  - pip:
+      # conda-forge only has a CPU build of TensorFlow 1.x, so the GPU wheel
+      # comes from PyPI and uses the CUDA 10 runtime installed above.
+      - tensorflow-gpu==1.15.0
+      # TensorFlow 1.15 cannot read the protobuf 4 runtime
+      - protobuf==3.19.6
+      - keras==2.0.8

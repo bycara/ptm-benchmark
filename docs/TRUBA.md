@@ -1,9 +1,10 @@
-# Running DeepMVP and MTPrompt-PTM on TRUBA
+# Running the phosphosite predictors on TRUBA
 
-This workflow covers the DeepMVP and MTPrompt-PTM part of the benchmark. It
-downloads EPSD, dbPSP and PhosPhAt, builds a FASTA and a label file for each,
-runs both tools on TRUBA GPU nodes through Slurm, and writes the metrics of
-the proposal.
+This workflow covers four tools: DeepMVP, MTPrompt-PTM, MusiteDeep and
+DeepPhos. It downloads EPSD, dbPSP and PhosPhAt, builds a FASTA and a label
+file for each, runs every tool on TRUBA GPU nodes through Slurm, writes the
+metrics of the proposal, and compares the tools with the statistical tests of
+the plan.
 
 Anything in `<ANGLE_BRACKETS>` is a placeholder for your own TRUBA details.
 Check partition names and the cores-per-GPU rules against
@@ -40,7 +41,7 @@ sinfo -s | grep -i cuda
 sacctmgr show assoc user=$USER format=account,partition%30,qos%30
 ```
 
-Both tools default to `akya-cuda` (4x V100 16 GB per node). TRUBA rejects a
+All four tools default to `akya-cuda` (4x V100 16 GB per node). TRUBA rejects a
 GPU job unless it asks for a fixed number of cores per GPU *on one node*:
 10 per GPU on `akya-cuda`, 20 per GPU on `barbun-cuda` (2x P100 16 GB). If you
 switch partitions, change `cpus` with it. `palamut-cuda` and `kolyoz-cuda`
@@ -60,6 +61,21 @@ put the contents in `resources/models/deepmvp/`, so that
 `resources/models/deepmvp/phosphorylation_st/model.json` exists. If you have a
 direct link to the archive, set `tools.deepmvp.models_url` instead and the
 workflow downloads it.
+
+### MusiteDeep and DeepPhos models (nothing to download)
+
+Both ship their pre-trained general models inside the git repository, so
+`setup_all` is all they need. MusiteDeep's clone is large, about 2 GB,
+because it carries 193 model files for every PTM type; DeepPhos' is about
+150 MB.
+
+Both were written for Python 2.7 and the Keras 1/2.0 era. Nothing about them
+is rewritten: a patch rule fixes the few Python 3 problems on their
+prediction path (a `print` statement, an integer division used as a slice
+index, an implicit relative import and `DataFrame.as_matrix()`, which pandas
+removed), each patch is idempotent, and `src/patch_musitedeep.py` and
+`src/patch_deepphos.py` list exactly what they change. Their environments pin
+TensorFlow 1.15 with Keras 2.2.4 and 2.0.8, which is what their code loads.
 
 ## 2. Fetch everything that needs the internet
 
@@ -100,10 +116,12 @@ none of them re-runs a prediction:
 snakemake --profile profiles/truba results/timing_summary.tsv
 snakemake --profile profiles/truba results/structure_summary.tsv
 snakemake --profile profiles/truba results/robustness_summary.tsv
+snakemake --profile profiles/truba results/statistics_summary.tsv
 ```
 
-`structure_summary.tsv` downloads from AlphaFold, so it runs on the login
-node; the other two submit short GPU jobs.
+`structure_summary.tsv` downloads from AlphaFold and `statistics_summary.tsv`
+only reads the finished predictions, so both run on the login node; timing and
+robustness submit short GPU jobs.
 
 Check jobs with `squeue -u $USER`. Slurm logs go to `.snakemake/slurm_logs/`,
 tool logs to `logs/`.
@@ -124,8 +142,9 @@ tool logs to `logs/`.
 | `results/<dataset>/structure/rsa.tsv` | solvent accessibility of every S/T/Y with a structure |
 | `results/<dataset>/<tool>/structure_metrics.tsv` | how many predicted sites are on the surface |
 | `results/robustness/<tool>/robustness.tsv` | behaviour on each malformed input, with its tier |
+| `results/<dataset>/statistics.tsv` | Friedman, Wilcoxon and McNemar results for every pair of tools |
 | `results/summary.tsv` | all tools, datasets and residues in one table |
-| `results/metrics_per_protein.tsv`, `results/timing_summary.tsv`, `results/structure_summary.tsv`, `results/robustness_summary.tsv` | the same, collected across tools and datasets |
+| `results/metrics_per_protein.tsv`, `results/timing_summary.tsv`, `results/structure_summary.tsv`, `results/robustness_summary.tsv`, `results/statistics_summary.tsv` | the same, collected across tools and datasets |
 
 ## How each piece works
 
@@ -148,6 +167,27 @@ each for `Phosphorylation_S`, `_T` and `_Y`. The model crashes on proteins
 longer than 1024 residues, so those are split into overlapping 1022-residue
 windows and each site keeps the score from the window where it is farthest
 from a cut. Its scores are rounded to 3 decimals by the tool itself.
+
+**MusiteDeep** (`duolinwang/MusiteDeep`, pinned commit) runs
+`MusiteDeep_Keras2.0/MusiteDeep/predict_batch.py -predict-type general`, which
+reads the FASTA directly: five ensemble models for S and T, twenty-five for Y,
+reloaded for every batch of 500 sites, which is why its Slurm time is set
+higher. It takes the protein id from the whole FASTA header line, so the `>`
+and any description are stripped again when its output is normalized.
+
+**DeepPhos** (`USTC-HIlab/DeepPhos`, pinned commit) has no command-line
+interface: `predict.py` hard-codes its settings in `main()` and reads a CSV of
+protein, position and sequence. `src/deepphos_input.py` writes that CSV with
+one pre-cut 51-residue window per S/T/Y (the site in the middle, `*` padding
+at the protein ends), which is exactly the window DeepPhos would cut from the
+full sequence but without repeating the sequence for every site; residues
+outside the 20 standard letters become `*`, because its one-hot table has no
+entry for them and raises a `KeyError`. `src/run_deepphos.py` then builds the
+51, 33 and 15 residue encodings with the repository's own `getMatrixInput`,
+loads `model_general_S,T.h5` and `model_general_Y.h5` through its own
+`model_net`, and writes the scores; it checks that DeepPhos kept exactly the
+sites the CSV offered before pairing them back up. The conversion is timed
+together with the scoring, since the tool cannot run without it.
 
 **Quality metrics** (proposal 4 to 10) use `evaluation.threshold` (0.5) where
 a decision is needed. AUROC and MCC need no threshold. AUPRC and average
@@ -219,11 +259,26 @@ rows that came out and whether the tool said anything, and all of that
 evidence is kept in the table, so read `robustness.tsv` and correct the tier
 by hand where the automatic call is wrong.
 
-**Statistical tests.** The Friedman and Wilcoxon tests in the plan compare the
-whole team's tools, so they need the other members' results too. The workflow
-writes `results/metrics_per_protein.tsv`, one row per tool, dataset and
-protein, which is the paired input those tests take. A Friedman test needs at
-least three tools, so it cannot be run on these two alone.
+**Statistical tests.** With four tools these can now be run here.
+`statistical_tests` works per dataset, on the sites every tool scored, so the
+samples are paired:
+
+- Friedman over all four tools on a per-protein metric (MCC by default,
+  `--metric`), using the proteins all of them scored. It answers whether the
+  tools differ at all.
+- Wilcoxon signed-rank on the same per-protein metric for each pair, as the
+  post-hoc test.
+- Exact McNemar on the site-level calls at `evaluation.threshold`: of the
+  sites where exactly one of the two tools is right, how lopsided is the
+  split?
+- The difference in AUROC for each pair, with a 95% interval from a bootstrap
+  that resamples whole proteins (`statistics.bootstrap`), because sites in one
+  protein are not independent.
+
+p values are corrected across the pairs with Benjamini-Hochberg and reported
+in the `*_p_bh` columns. `results/metrics_per_protein.tsv` is still written in
+the shape the other team members' tools need, so their results can be folded
+into the same tests later.
 
 ## Changing the code after a run
 
@@ -247,7 +302,8 @@ are large and every one of them is regenerable from the workflow.
 
 `.gitignore` allowlists only the small final outputs: `results/summary.tsv`,
 `results/metrics_per_protein.tsv`, `results/timing_summary.tsv`,
-`results/structure_summary.tsv`, `results/robustness_summary.tsv`, the
+`results/structure_summary.tsv`, `results/robustness_summary.tsv`,
+`results/statistics_summary.tsv` and the per-dataset `statistics.{tsv,json}`, the
 per-dataset `metrics.{json,tsv}`, `metrics_per_protein.tsv`,
 `structure_metrics.{json,tsv}`, `timing_runs.tsv`, `timing_summary.tsv`,
 `robustness.tsv`, `rsa_report.json`, `cases.json`, the `*.time.txt` profiles,

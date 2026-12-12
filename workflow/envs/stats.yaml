@@ -1,0 +1,13 @@
+# Statistical tests over the finished predictions. Kept apart from prep.yaml
+# so that adding scipy does not change the environment the preparation and
+# prediction rules already ran in.
+name: ptm-stats
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - pandas=2.2
+  - numpy=1.26
+  - scipy=1.13
+  - scikit-learn=1.4
