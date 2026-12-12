@@ -8,7 +8,7 @@ configfile: "config/config.yaml"
 
 
 DATASETS = config["datasets"]
-TOOLS = ["deepmvp", "mtprompt"]
+TOOLS = ["deepmvp", "mtprompt", "musitedeep", "deepphos"]
 RESIDUES = "".join(config["residues"])
 RAW = config["data"]["raw_dir"]
 PROC = config["data"]["processed_dir"]
@@ -27,6 +27,8 @@ include: "rules/data.smk"
 include: "rules/setup.smk"
 include: "rules/deepmvp.smk"
 include: "rules/mtprompt.smk"
+include: "rules/musitedeep.smk"
+include: "rules/deepphos.smk"
 include: "rules/evaluate.smk"
 include: "rules/extra.smk"
 
@@ -47,6 +49,10 @@ localrules:
     deepmvp_normalize,
     mtprompt_split,
     mtprompt_merge,
+    musitedeep_patch,
+    musitedeep_normalize,
+    deepphos_patch,
+    deepphos_normalize,
     evaluate,
     summary,
     per_protein_summary,
@@ -57,6 +63,8 @@ localrules:
     structure_summary,
     robustness_cases,
     robustness_summary,
+    statistical_tests,
+    statistics_summary,
 
 
 def requested_outputs():
@@ -68,6 +76,8 @@ def requested_outputs():
         targets.append(f"{OUT}/structure_summary.tsv")
     if config.get("robustness", {}).get("enable", True):
         targets.append(f"{OUT}/robustness_summary.tsv")
+    if config.get("statistics", {}).get("enable", True) and len(TOOLS) > 1:
+        targets.append(f"{OUT}/statistics_summary.tsv")
     return targets
 
 
@@ -90,3 +100,5 @@ rule setup_all:
         f"{RES}/models/deepmvp_phospho/models.ok",
         config["tools"]["mtprompt"]["checkpoint_path"],
         f"{RES}/cache/mtprompt_weights.ok",
+        f"{RES}/tools/musitedeep/python3.ok",
+        f"{RES}/tools/deepphos/python3.ok",

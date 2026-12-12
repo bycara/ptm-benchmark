@@ -33,6 +33,8 @@ def needs_reference(dataset):
 TOOL_CFG = config["tools"]
 MTP = TOOL_CFG["mtprompt"]
 DMV = TOOL_CFG["deepmvp"]
+MSD = TOOL_CFG["musitedeep"]
+DPH = TOOL_CFG["deepphos"]
 
 
 def repo_dir(tool):
@@ -49,7 +51,11 @@ def concat_tsv(paths, out_path):
 
 
 def tool_input_fasta(wildcards):
-    """The FASTA each tool actually reads: MTPrompt-PTM gets the windowed one."""
+    """The FASTA each tool actually reads: MTPrompt-PTM gets the windowed one.
+
+    MusiteDeep reads the prepared FASTA as it is, and DeepPhos reads a CSV
+    built from it, so both count the same proteins.
+    """
     if wildcards.tool == "mtprompt":
         return f"{OUT}/{wildcards.dataset}/mtprompt/input/chunks.fasta"
     return f"{PROC}/{wildcards.dataset}/proteins.fasta"

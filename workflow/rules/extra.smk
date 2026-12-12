@@ -110,6 +110,77 @@ rule timing_mtprompt:
         """
 
 
+rule timing_musitedeep:
+    input:
+        fasta=f"{OUT}/{{dataset}}/musitedeep/timing/batch.fasta",
+        repo=f"{RES}/tools/musitedeep/repo.ok",
+        patched=f"{RES}/tools/musitedeep/python3.ok",
+    output:
+        runs=f"{OUT}/{{dataset}}/musitedeep/timing/timing_runs.tsv",
+        summary=f"{OUT}/{{dataset}}/musitedeep/timing/timing_summary.tsv",
+    params:
+        repo=repo_dir("musitedeep"),
+        repeats=TIMING.get("repeats", 3),
+        warmup=TIMING.get("warmup", 1),
+    log:
+        "logs/timing_musitedeep/{dataset}.log",
+    threads: MSD["slurm"]["cpus"]
+    resources:
+        slurm_partition=MSD["slurm"]["partition"],
+        nodes=MSD["slurm"].get("nodes", 1),
+        gres=f"gpu:{MSD['slurm']['gpus']}",
+        cpus_per_task=MSD["slurm"]["cpus"],
+        mem_mb=MSD["slurm"]["mem_mb"],
+        runtime=MSD["slurm"]["runtime"],
+    conda:
+        "../envs/musitedeep.yaml"
+    shell:
+        """
+        (
+        python {SRC}/timing_batch.py --out-dir $(dirname {output.summary}) --label musitedeep \
+            --dataset {wildcards.dataset} --input-fasta {input.fasta} \
+            --repeats {params.repeats} --warmup {params.warmup} -- \
+            bash {SRC}/run_musitedeep.sh {params.repo} {input.fasta} '{{out}}/run' {RESIDUES}
+        ) > {log} 2>&1
+        """
+
+
+rule timing_deepphos:
+    """Times the CSV conversion with the scoring: DeepPhos cannot read a FASTA."""
+    input:
+        fasta=f"{OUT}/{{dataset}}/deepphos/timing/batch.fasta",
+        repo=f"{RES}/tools/deepphos/repo.ok",
+        patched=f"{RES}/tools/deepphos/python3.ok",
+    output:
+        runs=f"{OUT}/{{dataset}}/deepphos/timing/timing_runs.tsv",
+        summary=f"{OUT}/{{dataset}}/deepphos/timing/timing_summary.tsv",
+    params:
+        repo=repo_dir("deepphos"),
+        repeats=TIMING.get("repeats", 3),
+        warmup=TIMING.get("warmup", 1),
+    log:
+        "logs/timing_deepphos/{dataset}.log",
+    threads: DPH["slurm"]["cpus"]
+    resources:
+        slurm_partition=DPH["slurm"]["partition"],
+        nodes=DPH["slurm"].get("nodes", 1),
+        gres=f"gpu:{DPH['slurm']['gpus']}",
+        cpus_per_task=DPH["slurm"]["cpus"],
+        mem_mb=DPH["slurm"]["mem_mb"],
+        runtime=DPH["slurm"]["runtime"],
+    conda:
+        "../envs/deepphos.yaml"
+    shell:
+        """
+        (
+        python {SRC}/timing_batch.py --out-dir $(dirname {output.summary}) --label deepphos \
+            --dataset {wildcards.dataset} --input-fasta {input.fasta} \
+            --repeats {params.repeats} --warmup {params.warmup} -- \
+            bash {SRC}/run_deepphos.sh {params.repo} {input.fasta} '{{out}}' {RESIDUES}
+        ) > {log} 2>&1
+        """
+
+
 rule timing_summary:
     input:
         expand(f"{OUT}/{{dataset}}/{{tool}}/timing/timing_summary.tsv",
@@ -279,10 +350,122 @@ rule robustness_mtprompt:
         """
 
 
+rule robustness_musitedeep:
+    input:
+        cases=f"{OUT}/robustness/cases/cases.json",
+        repo=f"{RES}/tools/musitedeep/repo.ok",
+        patched=f"{RES}/tools/musitedeep/python3.ok",
+    output:
+        f"{OUT}/robustness/musitedeep/robustness.tsv",
+    params:
+        repo=repo_dir("musitedeep"),
+        timeout=ROBUST.get("timeout", 900),
+    log:
+        "logs/robustness/musitedeep.log",
+    threads: MSD["slurm"]["cpus"]
+    resources:
+        slurm_partition=MSD["slurm"]["partition"],
+        nodes=MSD["slurm"].get("nodes", 1),
+        gres=f"gpu:{MSD['slurm']['gpus']}",
+        cpus_per_task=MSD["slurm"]["cpus"],
+        mem_mb=MSD["slurm"]["mem_mb"],
+        runtime=MSD["slurm"]["runtime"],
+    conda:
+        "../envs/musitedeep.yaml"
+    shell:
+        """
+        (
+        python {SRC}/robustness_run.py --cases {input.cases} --tool musitedeep \
+            --out-dir $(dirname {output}) --timeout {params.timeout} -- \
+            bash $(realpath {SRC})/run_musitedeep.sh $(realpath {params.repo}) \
+                '{{input}}' '{{out}}/run' {RESIDUES} '{{out}}/predictions.tsv'
+        ) > {log} 2>&1
+        """
+
+
+rule robustness_deepphos:
+    """The tier covers the CSV conversion too, since DeepPhos needs it to run."""
+    input:
+        cases=f"{OUT}/robustness/cases/cases.json",
+        repo=f"{RES}/tools/deepphos/repo.ok",
+        patched=f"{RES}/tools/deepphos/python3.ok",
+    output:
+        f"{OUT}/robustness/deepphos/robustness.tsv",
+    params:
+        repo=repo_dir("deepphos"),
+        timeout=ROBUST.get("timeout", 900),
+    log:
+        "logs/robustness/deepphos.log",
+    threads: DPH["slurm"]["cpus"]
+    resources:
+        slurm_partition=DPH["slurm"]["partition"],
+        nodes=DPH["slurm"].get("nodes", 1),
+        gres=f"gpu:{DPH['slurm']['gpus']}",
+        cpus_per_task=DPH["slurm"]["cpus"],
+        mem_mb=DPH["slurm"]["mem_mb"],
+        runtime=DPH["slurm"]["runtime"],
+    conda:
+        "../envs/deepphos.yaml"
+    shell:
+        """
+        (
+        python {SRC}/robustness_run.py --cases {input.cases} --tool deepphos \
+            --out-dir $(dirname {output}) --timeout {params.timeout} -- \
+            bash $(realpath {SRC})/run_deepphos.sh $(realpath {params.repo}) \
+                '{{input}}' '{{out}}' {RESIDUES}
+        ) > {log} 2>&1
+        """
+
+
 rule robustness_summary:
     input:
         expand(f"{OUT}/robustness/{{tool}}/robustness.tsv", tool=TOOLS),
     output:
         f"{OUT}/robustness_summary.tsv",
+    run:
+        concat_tsv(input, output[0])
+
+
+# --------------------------------------------------------------------------
+# Statistical analysis plan: do the tools actually differ?
+# --------------------------------------------------------------------------
+
+STATS = config.get("statistics", {})
+
+
+rule statistical_tests:
+    input:
+        labels=f"{PROC}/{{dataset}}/labels.tsv",
+        preds=expand(f"{OUT}/{{{{dataset}}}}/{{tool}}/predictions.tsv", tool=TOOLS),
+        per_protein=expand(f"{OUT}/{{{{dataset}}}}/{{tool}}/metrics_per_protein.tsv",
+                           tool=TOOLS),
+    output:
+        tsv=f"{OUT}/{{dataset}}/statistics.tsv",
+        json=f"{OUT}/{{dataset}}/statistics.json",
+    params:
+        preds=lambda w: " ".join(
+            f"{tool}={OUT}/{w.dataset}/{tool}/predictions.tsv" for tool in TOOLS),
+        per_protein=lambda w: " ".join(
+            f"{tool}={OUT}/{w.dataset}/{tool}/metrics_per_protein.tsv" for tool in TOOLS),
+        threshold=config["evaluation"]["threshold"],
+        bootstrap=STATS.get("bootstrap", 2000),
+        seed=STATS.get("seed", 42),
+    log:
+        "logs/statistical_tests/{dataset}.log",
+    conda:
+        "../envs/stats.yaml"
+    shell:
+        "python {SRC}/statistical_tests.py --labels {input.labels}"
+        " --predictions {params.preds} --per-protein {params.per_protein}"
+        " --dataset {wildcards.dataset} --threshold {params.threshold}"
+        " --bootstrap {params.bootstrap} --seed {params.seed}"
+        " --out-tsv {output.tsv} --out-json {output.json} 2> {log}"
+
+
+rule statistics_summary:
+    input:
+        expand(f"{OUT}/{{dataset}}/statistics.tsv", dataset=DATASETS),
+    output:
+        f"{OUT}/statistics_summary.tsv",
     run:
         concat_tsv(input, output[0])
