@@ -67,6 +67,9 @@ rule musitedeep_normalize:
         MSD_RAW,
     output:
         f"{OUT}/{{dataset}}/musitedeep/predictions.tsv",
+    # Cheap login-node step: run it as soon as its input exists, before
+    # the next GPU job takes the free slot (see profiles/truba/config.yaml).
+    priority: 50
     log:
         "logs/musitedeep_normalize/{dataset}.log",
     conda:

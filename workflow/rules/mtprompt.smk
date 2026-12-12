@@ -12,6 +12,9 @@ rule mtprompt_split:
     params:
         length=MTP["chunk_length"],
         overlap=MTP["chunk_overlap"],
+    # Cheap login-node step: run it as soon as its input exists, before
+    # the next GPU job takes the free slot (see profiles/truba/config.yaml).
+    priority: 50
     log:
         "logs/mtprompt_split/{dataset}.log",
     conda:
@@ -70,6 +73,9 @@ rule mtprompt_merge:
         fasta=f"{PROC}/{{dataset}}/proteins.fasta",
     output:
         f"{OUT}/{{dataset}}/mtprompt/predictions.tsv",
+    # Cheap login-node step: run it as soon as its input exists, before
+    # the next GPU job takes the free slot (see profiles/truba/config.yaml).
+    priority: 50
     log:
         "logs/mtprompt_merge/{dataset}.log",
     conda:
