@@ -438,3 +438,21 @@ def test_robustness_cases_and_run(tmp_path):
     assert rows["very_long"]["tier"] == "2"           # scored silently
     assert rows["WORST"]["tier"] == "2"
     assert (out_dir / "control" / "tool_output.log").exists()
+
+
+def test_structure_rows_are_cached_per_protein(tmp_path, monkeypatch):
+    import structure_rsa
+    calls = []
+
+    def fake_rows(path, pid, seq, residues, threshold, align=True, min_identity=0.8):
+        calls.append(pid)
+        return [{"protein": pid, "position": 2}], None
+
+    monkeypatch.setattr(structure_rsa, "residue_rows", fake_rows)
+    pdb = tmp_path / "AF-P1-F1.pdb"
+    pdb.write_text("ATOM\n")
+    for _ in range(2):
+        rows, problem = structure_rsa.cached_residue_rows(
+            pdb, "P1", "MS", {"S"}, 0.25, True, 0.8, tmp_path)
+    assert rows == [{"protein": "P1", "position": 2}] and problem is None
+    assert calls == ["P1"]          # the second call read the cache

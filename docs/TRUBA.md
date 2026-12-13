@@ -125,29 +125,25 @@ robustness submit short GPU jobs.
 
 ### If Snakemake stops on the login node
 
-TRUBA limits the CPU time of each process on the login node. A long run can
-end with `CPU time limit exceeded (core dumped)` in tmux while Slurm jobs it
-submitted keep running. Before starting Snakemake, raise the soft limit as far
-as the node allows:
+TRUBA limits the CPU time of every process on the login node (5 minutes soft,
+6 minutes hard on arf-ui1). Snakemake's own controller uses little CPU, but
+over a long run it adds up: a run can end with `CPU time limit exceeded (core
+dumped)` in tmux while the Slurm jobs it submitted keep running. The profile
+keeps the controller light (greedy scheduling, a status check every 60 s), the
+heavy login-node steps are cheap or resumable (the bootstrap in
+`statistical_tests.py` runs in seconds; `structure_rsa` caches each protein and
+is retried), and `src/truba_snakemake.sh` raises the soft limit to the hard
+one before it starts:
 
 ```bash
-ulimit -St; ulimit -Ht      # soft and hard CPU-time limits, in seconds
-ulimit -St "$(ulimit -Ht)"  # raise the soft limit to the hard one
+tmux new -s ptm          # or: tmux attach -t ptm
+conda activate snakemake
+bash src/truba_snakemake.sh
 ```
 
-To restart after a crash, wait until `squeue -u $USER` shows none of its jobs
-(or `scancel` the ones still PENDING, which have not started), then:
-
-```bash
-snakemake --profile profiles/truba --unlock
-snakemake --profile profiles/truba -n     # check what will run
-snakemake --profile profiles/truba
-```
-
-The profile sets `rerun-incomplete`, so a job that was running when the
-controller died is run again. If such a job finished cleanly (`sacct` says
-COMPLETED and its log under `logs/` looks right), keep its output instead with
-`snakemake --cleanup-metadata <its output files>` before restarting.
+If it is killed anyway, wait until `squeue -u $USER` shows no more of its
+jobs, then run the same command again. Jobs that finished while no controller
+was running are kept; only what is still missing is run.
 
 Check jobs with `squeue -u $USER`. Slurm logs go to `.snakemake/slurm_logs/`,
 tool logs to `logs/`.

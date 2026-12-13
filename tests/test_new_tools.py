@@ -358,3 +358,17 @@ def test_musitedeep_wrapper_explains_a_missing_output(tmp_path):
                           capture_output=True, text=True, env=env)
     assert proc.returncode != 0
     assert "expected output is missing" in proc.stderr
+
+
+def test_weighted_auroc_matches_sklearn_on_resampled_rows():
+    import numpy as np
+    from sklearn.metrics import roc_auc_score
+    from statistical_tests import WeightedAuroc
+
+    g = np.random.default_rng(3)
+    y = (g.random(400) < 0.2).astype(int)
+    s = np.round(g.random(400), 2)          # many ties
+    counts = g.integers(0, 3, 400)          # each row drawn 0, 1 or 2 times
+    rows = np.repeat(np.arange(400), counts)
+    assert WeightedAuroc(y, s)(counts.astype(float)) == pytest.approx(
+        roc_auc_score(y[rows], s[rows]), abs=1e-12)

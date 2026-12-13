@@ -23,6 +23,7 @@ Downloads are cached, so a rerun only fetches what is new.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import csv
 import re
@@ -236,6 +237,31 @@ def residue_rows(path: Path, pid: str, seq: str, residues: set[str], threshold: 
     return rows, None
 
 
+def cached_residue_rows(path: Path, pid: str, seq: str, residues: set[str],
+                        threshold: float, align: bool, min_identity: float,
+                        rows_cache: Path) -> tuple[list[dict], dict | None]:
+    """residue_rows, remembered on disk per protein.
+
+    The login node stops any process after a few minutes of CPU time, and
+    Shrake-Rupley on a couple of hundred models can take longer. Keeping each
+    protein's result means a killed run (Snakemake retries the job) carries on
+    where it stopped instead of starting over.
+    """
+    key = hashlib.sha256(json.dumps(
+        [pid, seq, sorted(residues), threshold, align, min_identity,
+         path.name, path.stat().st_size]).encode()).hexdigest()[:24]
+    cached = rows_cache / f"{key}.json"
+    if cached.exists():
+        data = json.loads(cached.read_text())
+        return data["rows"], data["problem"]
+    rows, problem = residue_rows(path, pid, seq, residues, threshold,
+                                 align=align, min_identity=min_identity)
+    tmp = cached.with_suffix(".part")
+    tmp.write_text(json.dumps({"rows": rows, "problem": problem}))
+    tmp.replace(cached)
+    return rows, problem
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -265,6 +291,8 @@ def main() -> None:
 
     residues = set(args.residues.upper())
     args.cache_dir.mkdir(parents=True, exist_ok=True)
+    rows_cache = args.cache_dir / "rsa_rows"
+    rows_cache.mkdir(exist_ok=True)
     report = {"fasta": args.fasta, "rsa_threshold": args.rsa_threshold,
               "max_proteins": args.max_proteins, "id_map": args.id_map,
               "skipped": Counter(), "examples": []}
@@ -298,9 +326,9 @@ def main() -> None:
         if path is None:
             report["skipped"]["no_alphafold_model"] += 1
             continue
-        res_rows, problem = residue_rows(path, pid, seq, residues, args.rsa_threshold,
-                                         align=not args.no_align,
-                                         min_identity=args.min_identity)
+        res_rows, problem = cached_residue_rows(path, pid, seq, residues,
+                                                args.rsa_threshold, not args.no_align,
+                                                args.min_identity, rows_cache)
         if problem:
             report["skipped"][problem["code"]] += 1
             if len(report["examples"]) < 5:

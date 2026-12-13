@@ -218,6 +218,9 @@ rule structure_rsa:
         "logs/structure_rsa/{dataset}.log",
     resources:
         alphafold=1,
+    # A CPU-time kill on the login node is retried; downloads and per-protein
+    # results are cached, so each attempt continues where the last stopped.
+    retries: 3
     conda:
         "../envs/structure.yaml"
     shell:
