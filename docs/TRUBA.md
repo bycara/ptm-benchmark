@@ -123,17 +123,18 @@ snakemake --profile profiles/truba results/statistics_summary.tsv
 only reads the finished predictions, so both run on the login node; timing and
 robustness submit short GPU jobs.
 
-### If Snakemake stops on the login node
+### Keeping Snakemake alive on the login node
 
 TRUBA limits the CPU time of every process on the login node (5 minutes soft,
-6 minutes hard on arf-ui1). Snakemake's own controller uses little CPU, but
-over a long run it adds up: a run can end with `CPU time limit exceeded (core
-dumped)` in tmux while the Slurm jobs it submitted keep running. The profile
-keeps the controller light (greedy scheduling, a status check every 60 s), the
-heavy login-node steps are cheap or resumable (the bootstrap in
-`statistical_tests.py` runs in seconds; `structure_rsa` caches each protein and
-is retried), and `src/truba_snakemake.sh` raises the soft limit to the hard
-one before it starts:
+6 minutes hard on arf-ui1). Snakemake's controller uses little CPU, but over a
+day of waiting for the GPU queue it reaches the limit and is killed (`CPU time
+limit exceeded` or `Killed` in tmux) while its Slurm jobs keep running.
+
+Start the run with `src/truba_snakemake.sh` instead of calling `snakemake`
+directly. When Snakemake is killed, the script waits until `squeue -u $USER`
+is empty (so nothing is submitted twice; jobs that finish meanwhile are kept),
+clears the lock and starts it again with a fresh CPU budget. It stops when
+Snakemake ends on its own or after 30 restarts.
 
 ```bash
 tmux new -s ptm          # or: tmux attach -t ptm
@@ -141,9 +142,13 @@ conda activate snakemake
 bash src/truba_snakemake.sh
 ```
 
-If it is killed anyway, wait until `squeue -u $USER` shows no more of its
-jobs, then run the same command again. Jobs that finished while no controller
-was running are kept; only what is still missing is run.
+Because it waits for an empty queue, other Slurm jobs of yours delay a
+restart. The heavy login-node steps are cheap or resumable (the bootstrap in
+`statistical_tests.py` runs in seconds; `structure_rsa` caches each protein
+and is retried), so each fits in its own CPU budget. The controller is not
+run as a Slurm job, because the AlphaFold and UniProt downloads need the
+login node's internet access and TRUBA's CPU partitions expect whole-node
+sized jobs.
 
 Check jobs with `squeue -u $USER`. Slurm logs go to `.snakemake/slurm_logs/`,
 tool logs to `logs/`.
