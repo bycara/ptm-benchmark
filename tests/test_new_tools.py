@@ -298,3 +298,109 @@ def test_statistical_tests_work_with_two_tools(tmp_path):
     report = json.loads(out_json.read_text())
     assert len(report["pairs"]) == 1
     assert "friedman" not in report
+
+
+# --------------------------------------------------------------------------
+# MusiteDeep wrapper
+# --------------------------------------------------------------------------
+
+# Mimics how MusiteDeep's predict_batch.py reads -residue-types: it splits on
+# commas and silently predicts nothing for a group it does not recognise.
+FAKE_PREDICT_BATCH = '''
+import argparse
+ap = argparse.ArgumentParser()
+ap.add_argument("-input", dest="inputfile")
+ap.add_argument("-predict-type", dest="predicttype")
+ap.add_argument("-output", dest="outputfile")
+ap.add_argument("-residue-types", dest="residues", default="S,T,Y")
+args = ap.parse_args()
+residues = args.residues.split(",")
+if "S" in residues or "T" in residues:
+    with open(args.outputfile + "_general_phosphorylation_SorT.txt", "w") as fh:
+        fh.write('">P1"\\t3\\t"S"\\t0.9\\n')
+if "Y" in residues:
+    with open(args.outputfile + "_general_phosphorylation_Y.txt", "w") as fh:
+        fh.write('">P1"\\t5\\t"Y"\\t0.1\\n')
+print("Successfully predicted for general phosphorylation !")
+'''
+
+
+def fake_musitedeep(tmp_path):
+    base = tmp_path / "md" / "MusiteDeep_Keras2.0" / "MusiteDeep"
+    base.mkdir(parents=True)
+    (base / "predict_batch.py").write_text(FAKE_PREDICT_BATCH)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "python").symlink_to(sys.executable)
+    fasta = tmp_path / "in.fasta"
+    fasta.write_text(">P1\nMASTYK\n")
+    return tmp_path / "md", fasta, {"PATH": f"{bindir}:/usr/bin:/bin"}
+
+
+@pytest.mark.parametrize("residues", ["STY", "S,T,Y"])
+def test_musitedeep_wrapper_passes_comma_separated_residues(tmp_path, residues):
+    repo, fasta, env = fake_musitedeep(tmp_path)
+    out = tmp_path / "out" / "predictions.tsv"
+    subprocess.run(["bash", str(SRC / "run_musitedeep.sh"), str(repo), str(fasta),
+                    str(tmp_path / "out" / "run"), residues, str(out)],
+                   check=True, capture_output=True, text=True, env=env)
+    rows = read_tsv(out)
+    assert [(r["protein"], r["position"], r["residue"]) for r in rows] == [
+        ("P1", "3", "S"), ("P1", "5", "Y")]
+
+
+def test_musitedeep_wrapper_explains_a_missing_output(tmp_path):
+    repo, fasta, env = fake_musitedeep(tmp_path)
+    script = repo / "MusiteDeep_Keras2.0" / "MusiteDeep" / "predict_batch.py"
+    script.write_text("print('Successfully predicted for general phosphorylation !')\n")
+    proc = subprocess.run(["bash", str(SRC / "run_musitedeep.sh"), str(repo), str(fasta),
+                           str(tmp_path / "out" / "run"), "STY"],
+                          capture_output=True, text=True, env=env)
+    assert proc.returncode != 0
+    assert "expected output is missing" in proc.stderr
+
+
+def test_weighted_auroc_matches_sklearn_on_resampled_rows():
+    import numpy as np
+    from sklearn.metrics import roc_auc_score
+    from statistical_tests import WeightedAuroc
+
+    g = np.random.default_rng(3)
+    y = (g.random(400) < 0.2).astype(int)
+    s = np.round(g.random(400), 2)          # many ties
+    counts = g.integers(0, 3, 400)          # each row drawn 0, 1 or 2 times
+    rows = np.repeat(np.arange(400), counts)
+    assert WeightedAuroc(y, s)(counts.astype(float)) == pytest.approx(
+        roc_auc_score(y[rows], s[rows]), abs=1e-12)
+
+
+# --------------------------------------------------------------------------
+# MTPrompt-PTM full-precision patch
+# --------------------------------------------------------------------------
+
+TEST_PY_ROUNDING = (
+    "            preds = F.softmax(preds, dim=-1)[:, 1]\n"
+    "            rounded_preds = [round(v, 3) for v in preds.tolist()]\n"
+    "            prediction_results.extend(rounded_preds)\n"
+)
+
+
+def test_mtprompt_patch_removes_the_rounding_and_is_idempotent(tmp_path):
+    repo = tmp_path / "mtp"
+    repo.mkdir()
+    (repo / "test.py").write_text(TEST_PY_ROUNDING)
+    marker = tmp_path / "ok"
+    for _ in range(2):
+        run("patch_mtprompt.py", "--repo", repo, "--out", marker)
+    text = (repo / "test.py").read_text()
+    assert "round(v, 3)" not in text
+    assert "rounded_preds = preds.tolist()" in text
+    assert "F.softmax(preds, dim=-1)[:, 1]" in text      # the model is untouched
+    assert marker.exists()
+
+
+def test_mtprompt_patch_needs_the_right_repo(tmp_path):
+    proc = run("patch_mtprompt.py", "--repo", tmp_path, "--out", tmp_path / "ok",
+               check=False)
+    assert proc.returncode != 0
+    assert "is missing" in proc.stderr

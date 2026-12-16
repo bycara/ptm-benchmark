@@ -7,11 +7,26 @@
 # MusiteDeep_Keras2.0/MusiteDeep with absolute paths for everything else.
 # It writes <out_prefix>_general_phosphorylation_SorT.txt for S and T and
 # <out_prefix>_general_phosphorylation_Y.txt for Y.
+#
+# <residues> is given as in config.yaml ("STY"). predict_batch.py splits
+# -residue-types on commas, so "STY" would be one unknown residue: it then
+# predicts nothing, still prints "Successfully predicted" and exits 0. The
+# residues are therefore passed as "S,T,Y".
 set -euo pipefail
 
+# TensorFlow 1.x reserves the whole GPU by default, which would make every
+# peak-VRAM figure read as the card's full 16 GB. Allocate as needed instead,
+# as the DeepMVP rule does, so the measured memory is what the tool uses.
+export TF_FORCE_GPU_ALLOW_GROWTH=true
+
 repo=$(realpath "$1"); fasta=$(realpath "$2"); prefix=$(realpath -m "$3"); residues="$4"
-normalized="${5:-}"
 mkdir -p "$(dirname "$prefix")"
+
+# "STY" -> "S,T,Y"; anything already comma separated is kept as it is.
+msd_residues=$(echo "$residues" | tr -d ', ' | sed 's/./&,/g; s/,$//')
+if [[ -z "$msd_residues" ]]; then
+    echo "[musitedeep] no residues given" >&2; exit 2
+fi
 
 cd "$repo/MusiteDeep_Keras2.0/MusiteDeep"
 echo "[musitedeep] general prediction for $residues on $fasta" >&2
@@ -19,13 +34,20 @@ python predict_batch.py \
     -input "$fasta" \
     -predict-type general \
     -output "$prefix" \
-    -residue-types "$residues"
+    -residue-types "$msd_residues"
 
+# Fail with a message, not a bare exit 1, if an expected file is missing.
+expect() {
+    if [[ ! -s "$1" ]]; then
+        echo "[musitedeep] expected output is missing or empty: $1" >&2
+        exit 1
+    fi
+}
 case "$residues" in
-    *S*|*T*) test -s "${prefix}_general_phosphorylation_SorT.txt" ;;
+    *S*|*T*) expect "${prefix}_general_phosphorylation_SorT.txt" ;;
 esac
 case "$residues" in
-    *Y*) test -s "${prefix}_general_phosphorylation_Y.txt" ;;
+    *Y*) expect "${prefix}_general_phosphorylation_Y.txt" ;;
 esac
 
 # Optional fifth argument: also write the normalized predictions.tsv there.

@@ -65,6 +65,9 @@ rule deepphos_normalize:
         f"{OUT}/{{dataset}}/deepphos/raw/scores.tsv",
     output:
         f"{OUT}/{{dataset}}/deepphos/predictions.tsv",
+    # Cheap login-node step: run it as soon as its input exists, before
+    # the next GPU job takes the free slot (see profiles/truba/config.yaml).
+    priority: 50
     log:
         "logs/deepphos_normalize/{dataset}.log",
     conda:

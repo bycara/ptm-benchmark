@@ -3,6 +3,22 @@
 MTP_TYPES = [MTP["ptm_types"][r] for r in config["residues"]]
 
 
+rule mtprompt_full_precision:
+    """Stop test.py rounding its scores to 3 decimals (see patch_mtprompt.py)."""
+    input:
+        repo=f"{RES}/tools/mtprompt/repo.ok",
+    output:
+        f"{RES}/tools/mtprompt/full_precision.ok",
+    params:
+        repo=repo_dir("mtprompt"),
+    log:
+        "logs/setup/mtprompt_full_precision.log",
+    conda:
+        "../envs/prep.yaml"
+    shell:
+        "python {SRC}/patch_mtprompt.py --repo {params.repo} --out {output} 2> {log}"
+
+
 rule mtprompt_split:
     input:
         f"{PROC}/{{dataset}}/proteins.fasta",
@@ -12,6 +28,9 @@ rule mtprompt_split:
     params:
         length=MTP["chunk_length"],
         overlap=MTP["chunk_overlap"],
+    # Cheap login-node step: run it as soon as its input exists, before
+    # the next GPU job takes the free slot (see profiles/truba/config.yaml).
+    priority: 50
     log:
         "logs/mtprompt_split/{dataset}.log",
     conda:
@@ -27,6 +46,7 @@ rule mtprompt_predict:
         repo=f"{RES}/tools/mtprompt/repo.ok",
         ckpt=MTP["checkpoint_path"],
         cache=f"{RES}/cache/mtprompt_weights.ok",
+        patched=f"{RES}/tools/mtprompt/full_precision.ok",
     output:
         expand(f"{OUT}/{{{{dataset}}}}/mtprompt/raw/{{ptm}}_test_output.csv", ptm=MTP_TYPES),
         meta=f"{OUT}/{{dataset}}/mtprompt/profile/run.meta",
@@ -70,6 +90,9 @@ rule mtprompt_merge:
         fasta=f"{PROC}/{{dataset}}/proteins.fasta",
     output:
         f"{OUT}/{{dataset}}/mtprompt/predictions.tsv",
+    # Cheap login-node step: run it as soon as its input exists, before
+    # the next GPU job takes the free slot (see profiles/truba/config.yaml).
+    priority: 50
     log:
         "logs/mtprompt_merge/{dataset}.log",
     conda:

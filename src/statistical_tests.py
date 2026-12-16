@@ -58,6 +58,32 @@ def mcnemar_exact(correct_a: np.ndarray, correct_b: np.ndarray) -> dict:
             "mcnemar_discordant": n, "mcnemar_p": p}
 
 
+class WeightedAuroc:
+    """AUROC of one score vector under per-site weights, in O(n) per call.
+
+    A protein-level bootstrap repeats whole proteins, which is the same as
+    giving every site the number of times its protein was drawn as a weight.
+    AUROC with weights is the weighted share of (positive, negative) pairs the
+    score orders correctly, ties counting one half, exactly what
+    roc_auc_score returns on the resampled rows. The scores are ranked once,
+    so each resample costs a couple of bincounts instead of a sort, which
+    keeps the 2000 resamples of a 100,000-site dataset to seconds rather than
+    the many minutes a login node's CPU limit does not allow.
+    """
+
+    def __init__(self, y: np.ndarray, scores: np.ndarray):
+        self.y = y.astype(bool)
+        self.values, self.rank = np.unique(scores, return_inverse=True)
+
+    def __call__(self, w: np.ndarray) -> float:
+        k = len(self.values)
+        neg = np.bincount(self.rank, weights=np.where(self.y, 0.0, w), minlength=k)
+        pos = np.bincount(self.rank, weights=np.where(self.y, w, 0.0), minlength=k)
+        below = np.cumsum(neg) - neg
+        total_pos, total_neg = pos.sum(), neg.sum()
+        return float(np.sum(pos * (below + 0.5 * neg)) / (total_pos * total_neg))
+
+
 def auroc_difference(y: np.ndarray, sa: np.ndarray, sb: np.ndarray,
                      proteins: np.ndarray, resamples: int, rng) -> dict:
     """AUROC(a) - AUROC(b), with a protein-level bootstrap interval."""
@@ -66,16 +92,17 @@ def auroc_difference(y: np.ndarray, sa: np.ndarray, sb: np.ndarray,
                 "auroc_difference_ci_low": None, "auroc_difference_ci_high": None,
                 "auroc_difference_p": None}
     auc_a, auc_b = roc_auc_score(y, sa), roc_auc_score(y, sb)
-    groups = pd.Series(np.arange(len(y))).groupby(proteins).apply(list)
-    names = list(groups.index)
+    # same protein order as a sorted groupby, so the draws match earlier runs
+    names, site_protein = np.unique(proteins, return_inverse=True)
+    weighted_a, weighted_b = WeightedAuroc(y, sa), WeightedAuroc(y, sb)
+    is_pos = y.astype(bool)
     diffs = []
     for _ in range(resamples):
         picked = rng.integers(0, len(names), len(names))
-        rows = np.concatenate([groups.iloc[i] for i in picked])
-        yy = y[rows]
-        if len(np.unique(yy)) < 2:
+        w = np.bincount(picked, minlength=len(names))[site_protein].astype(float)
+        if not (w[is_pos].sum() > 0 and w[~is_pos].sum() > 0):
             continue
-        diffs.append(roc_auc_score(yy, sa[rows]) - roc_auc_score(yy, sb[rows]))
+        diffs.append(weighted_a(w) - weighted_b(w))
     if not diffs:
         return {"auroc_a": float(auc_a), "auroc_b": float(auc_b),
                 "auroc_difference": float(auc_a - auc_b),

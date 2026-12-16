@@ -192,7 +192,10 @@ structure:
   enable: true
   rsa_threshold: 0.25   # RSA at or above this counts as solvent exposed
   max_proteins: 200     # structures per dataset; null or 0 = all
-  model_version: 4      # AlphaFold DB model version
+  # AlphaFold DB model version. The website serves only the current release
+  # (v6 since the 2025 update); if this version's file is gone, the current
+  # model is found through the AlphaFold API instead.
+  model_version: 6
 
 # Statistical analysis plan: tests that compare the tools on the same sites.
 # Needs at least two tools and runs on the predictions, so it never touches
