@@ -444,9 +444,12 @@ def test_structure_rows_are_cached_per_protein(tmp_path, monkeypatch):
     import structure_rsa
     calls = []
 
+    import numpy as np
+
     def fake_rows(path, pid, seq, residues, threshold, align=True, min_identity=0.8):
         calls.append(pid)
-        return [{"protein": pid, "position": 2}], None
+        # aligned positions are numpy integers, as Biopython returns them
+        return [{"protein": pid, "position": np.int64(2)}], None
 
     monkeypatch.setattr(structure_rsa, "residue_rows", fake_rows)
     pdb = tmp_path / "AF-P1-F1.pdb"

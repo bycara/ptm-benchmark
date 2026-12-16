@@ -257,7 +257,10 @@ def cached_residue_rows(path: Path, pid: str, seq: str, residues: set[str],
     rows, problem = residue_rows(path, pid, seq, residues, threshold,
                                  align=align, min_identity=min_identity)
     tmp = cached.with_suffix(".part")
-    tmp.write_text(json.dumps({"rows": rows, "problem": problem}))
+    # aligned positions come back from Biopython as numpy integers, which json
+    # cannot write; .item() turns any numpy scalar into the plain Python value
+    tmp.write_text(json.dumps({"rows": rows, "problem": problem},
+                              default=lambda o: o.item() if hasattr(o, "item") else str(o)))
     tmp.replace(cached)
     return rows, problem
 
