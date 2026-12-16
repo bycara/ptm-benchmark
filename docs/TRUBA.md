@@ -193,7 +193,12 @@ with only the `phosphorylation_st` and `phosphorylation_y` models.
 each for `Phosphorylation_S`, `_T` and `_Y`. The model crashes on proteins
 longer than 1024 residues, so those are split into overlapping 1022-residue
 windows and each site keeps the score from the window where it is farthest
-from a cut. Its scores are rounded to 3 decimals by the tool itself.
+from a cut. `test.py` rounds its probabilities to 3 decimals, which collapsed
+85% of EPSD's sites to exactly 0.0 and so pushed its AUROC towards 0.5 (a tie
+counts as half a correctly ordered pair); `src/patch_mtprompt.py` keeps the
+probabilities as the model computed them, so the AUROC comparison with the
+other three tools, which all write full precision, is fair. Nothing else
+about the tool changes.
 
 **MusiteDeep** (`duolinwang/MusiteDeep`, pinned commit) runs
 `MusiteDeep_Keras2.0/MusiteDeep/predict_batch.py -predict-type general`, which

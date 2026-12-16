@@ -372,3 +372,35 @@ def test_weighted_auroc_matches_sklearn_on_resampled_rows():
     rows = np.repeat(np.arange(400), counts)
     assert WeightedAuroc(y, s)(counts.astype(float)) == pytest.approx(
         roc_auc_score(y[rows], s[rows]), abs=1e-12)
+
+
+# --------------------------------------------------------------------------
+# MTPrompt-PTM full-precision patch
+# --------------------------------------------------------------------------
+
+TEST_PY_ROUNDING = (
+    "            preds = F.softmax(preds, dim=-1)[:, 1]\n"
+    "            rounded_preds = [round(v, 3) for v in preds.tolist()]\n"
+    "            prediction_results.extend(rounded_preds)\n"
+)
+
+
+def test_mtprompt_patch_removes_the_rounding_and_is_idempotent(tmp_path):
+    repo = tmp_path / "mtp"
+    repo.mkdir()
+    (repo / "test.py").write_text(TEST_PY_ROUNDING)
+    marker = tmp_path / "ok"
+    for _ in range(2):
+        run("patch_mtprompt.py", "--repo", repo, "--out", marker)
+    text = (repo / "test.py").read_text()
+    assert "round(v, 3)" not in text
+    assert "rounded_preds = preds.tolist()" in text
+    assert "F.softmax(preds, dim=-1)[:, 1]" in text      # the model is untouched
+    assert marker.exists()
+
+
+def test_mtprompt_patch_needs_the_right_repo(tmp_path):
+    proc = run("patch_mtprompt.py", "--repo", tmp_path, "--out", tmp_path / "ok",
+               check=False)
+    assert proc.returncode != 0
+    assert "is missing" in proc.stderr
