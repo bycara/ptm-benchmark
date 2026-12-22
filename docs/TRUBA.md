@@ -290,6 +290,52 @@ one peptide crashes; the batch size is lowered by one until that cannot happen
 (a single peptide is sent twice and the repeat dropped). The conversion is
 timed with the scoring, as for DeepPhos.
 
+### Positive control: does our ClasPP wrapper reproduce its paper?
+
+ClasPP scores near chance here (AUROC 0.54 on EPSD) while its paper reports
+F1 0.85 and AUPRC 0.93 for ST phosphorylation on a 15% holdout of human dbPTM,
+whose negatives are residue-matched and filtered to be unlike the positives.
+Before that difference is reported as a finding about the model, it is worth
+showing that the wrapper reproduces the authors' own number on the authors' own
+data. `src/claspp_control.py` does that, in three steps. Only the middle one
+needs a GPU, and none of them needs numpy or scikit-learn, so the whole control
+runs in ClasPP's own environment.
+
+Download the training and test peptides from the Zenodo record linked in the
+tool's README (17674057) on the login node, then:
+
+```bash
+# 1. see how the file is read before committing to a run
+python src/claspp_control.py inspect --input <test_file> --out-dir results/claspp_control
+
+# 2. write the peptide list and the truth table for one PTM type
+python src/claspp_control.py prepare --input <test_file> \
+    --out-dir results/claspp_control --group ST_phosphorylation
+
+# 3. score them (GPU), from inside a job on akya-cuda
+bash src/run_claspp_peptides.sh resources/tools/claspp/repo \
+    results/claspp_control/peptides.txt results/claspp_control/scores.csv
+
+# 4. metrics next to the published ones
+python src/claspp_control.py evaluate --out-dir results/claspp_control \
+    --group ST_phosphorylation
+```
+
+`inspect` prints how the peptide and label columns were found, which centre
+residues the file holds and the most common label values, so a file laid out
+differently can be handled with `--peptide-column`, `--label-column`,
+`--label-field`, `--positive-labels` and `--negative-labels` rather than
+guessed at. The defaults follow the paper's label table: indices 0 to 4 are the
+five ST-phosphorylation clusters and 25 is Y-phosphorylation.
+
+Read the result as follows. If AUPRC comes out near 0.93 for
+`ST_phosphorylation`, the wrapper is faithful and the low benchmark score is a
+property of the model outside its own test distribution, which is a result
+worth reporting. If it comes out near the floor, the fault is in how we drive
+the tool and the benchmark numbers for ClasPP should be held back. Report the
+positive rate the control prints with it: AUPRC cannot be compared between test
+sets of different composition, while AUROC can.
+
 **Quality metrics** (proposal 4 to 10) use `evaluation.threshold` (0.5) where
 a decision is needed. AUROC and MCC need no threshold. AUPRC and average
 precision are still reported, although the updated proposal dropped AUPRC.
