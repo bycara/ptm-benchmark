@@ -214,3 +214,39 @@ def test_peptide_runner_scores_a_list_and_lowers_the_batch(tmp_path):
     assert proc.returncode == 0, proc.stderr
     rows = list(csv.DictReader(out.open()))
     assert len(rows) == 11 and rows[0]["S_Phosphorylation"] == "0.5"
+
+
+# --------------------------------------------------------------------------
+# The authors' own benchmark files
+# --------------------------------------------------------------------------
+
+def write_authors_file(path, rows):
+    """The shape of benchmark_test_HUMAN_hd3_Phosphorylation(ST)-25_05_11.csv."""
+    with open(path, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["", "uniprot_IDs_Pos", "21mer_Peptide", "label", "PTM_Type"])
+        for i, (pep, label) in enumerate(rows):
+            w.writerow([i, f"P{i:05d}_{i}", pep, label, "Phosphorylation(ST)"])
+
+
+def test_authors_columns_and_binary_labels_need_no_flags(tmp_path):
+    src = tmp_path / "benchmark_test_ST.csv"
+    write_authors_file(src, [(peptide("S", seed=1), 1), (peptide("T", seed=2), 0),
+                             (peptide("S", seed=3), 1)])
+    out = tmp_path / "control"
+    proc = run("prepare", "--input", src, "--out-dir", out)
+    report = json.loads(proc.stderr[proc.stderr.index("{"):proc.stderr.rindex("}") + 1])
+    assert (report["peptides"], report["positives"]) == (3, 2)
+    assert report["read_as"]["peptide_column"] == "21mer_Peptide"
+    assert "using 1" in proc.stderr
+
+
+def test_cluster_index_labels_still_use_the_paper_indices(tmp_path):
+    src = tmp_path / "indexed.csv"
+    write_authors_file(src, [(peptide("S", seed=1), 4), (peptide("T", seed=2), 53),
+                             (peptide("S", seed=3), 25)])
+    out = tmp_path / "control"
+    proc = run("prepare", "--input", src, "--out-dir", out)
+    report = json.loads(proc.stderr[proc.stderr.index("{"):proc.stderr.rindex("}") + 1])
+    assert (report["peptides"], report["positives"]) == (3, 1)
+    assert "using 0,1,2,3,4" in proc.stderr

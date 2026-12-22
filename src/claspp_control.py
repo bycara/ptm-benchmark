@@ -51,6 +51,10 @@ DEFAULT_POSITIVE_LABELS = {"ST_phosphorylation": "0,1,2,3,4", "Y_phosphorylation
 
 PEPTIDE_NAMES = ["pep", "peptide", "sequence", "seq", "21mer", "window"]
 LABEL_NAMES = ["label", "labels", "y", "class", "target", "lab", "ptm", "ptm_type"]
+# The authors' benchmark files call the columns 21mer_Peptide and label, so a
+# header that merely contains one of these counts too.
+PEPTIDE_PARTS = ["peptide", "21mer", "pep"]
+BINARY = {"0", "1"}
 
 
 # --------------------------------------------------------------------------
@@ -77,7 +81,8 @@ def read_table(path: Path, peptide_column: str | None, label_column: str | None)
         headers = reader.fieldnames or []
         normed = {norm(h): h for h in headers}
         pep_col = peptide_column or next(
-            (normed[n] for n in PEPTIDE_NAMES if n in normed), None)
+            (normed[n] for n in PEPTIDE_NAMES if n in normed), None) or next(
+            (h for h in headers for part in PEPTIDE_PARTS if part in norm(h)), None)
         lab_col = label_column or next(
             (normed[n] for n in LABEL_NAMES if n in normed), None)
         if not pep_col:
@@ -249,6 +254,14 @@ def prepare(args) -> None:
     if not rows:
         raise SystemExit(f"{args.input}: no 21 residue peptides found")
     group = GROUPS[args.group]
+    # A file labelled 0/1 says positive directly; one labelled with the
+    # paper's cluster indices needs the group's own indices.
+    seen = {v for _, lab in rows for v in label_values(lab)}
+    if args.positive_labels is None:
+        args.positive_labels = "1" if seen <= BINARY else DEFAULT_POSITIVE_LABELS[args.group]
+        print(f"positive labels not given, using {args.positive_labels} "
+              f"({'0/1 labels' if seen <= BINARY else 'the training indices of the group'})",
+              file=sys.stderr)
     positives = set(args.positive_labels.split(","))
     wanted = set(group["residues"])
 
@@ -327,7 +340,8 @@ def main() -> None:
     ap.add_argument("--group", choices=sorted(GROUPS), default="ST_phosphorylation")
     ap.add_argument("--positive-labels", default=None,
                     help="label values that mean a positive, comma separated "
-                         "(default: the training indices of the group)")
+                         "(default: 1 for a file labelled 0/1, otherwise the "
+                         "group's training indices from the paper)")
     ap.add_argument("--negative-labels", default=None,
                     help="restrict the negatives to these label values")
     ap.add_argument("--peptide-column", default=None)
@@ -340,8 +354,6 @@ def main() -> None:
     ap.add_argument("--scores", type=Path, help="ClasPP's output CSV (evaluate)")
     ap.add_argument("--threshold", type=float, default=0.5)
     args = ap.parse_args()
-    if args.positive_labels is None:
-        args.positive_labels = DEFAULT_POSITIVE_LABELS[args.group]
 
     if args.step == "inspect":
         rows, info = load(args.input, args.peptide_column, args.label_column,

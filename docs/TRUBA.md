@@ -321,12 +321,19 @@ python src/claspp_control.py evaluate --out-dir results/claspp_control \
     --group ST_phosphorylation
 ```
 
+The files to use are the record's per-PTM benchmark sets, which are what the
+paper's figures compare on, and whose date matches the checkpoint:
+`benchmark_test_HUMAN_hd3_Phosphorylation(ST)-25_05_11.csv` (2,720 peptides,
+55% of them positive) and the `(Y)` file. Their columns are `21mer_Peptide` and
+a 0/1 `label`, which the script recognizes without flags.
+
 `inspect` prints how the peptide and label columns were found, which centre
 residues the file holds and the most common label values, so a file laid out
 differently can be handled with `--peptide-column`, `--label-column`,
 `--label-field`, `--positive-labels` and `--negative-labels` rather than
-guessed at. The defaults follow the paper's label table: indices 0 to 4 are the
-five ST-phosphorylation clusters and 25 is Y-phosphorylation.
+guessed at. A file labelled 0/1 takes 1 as the positive; one labelled with the
+paper's cluster indices takes the group's own (0 to 4 for ST phosphorylation,
+25 for Y), and `prepare` says which rule it used.
 
 Read the result as follows. If AUPRC comes out near 0.93 for
 `ST_phosphorylation`, the wrapper is faithful and the low benchmark score is a
