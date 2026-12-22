@@ -163,7 +163,11 @@ tools:
     # downloaded (with git lfs, say) when the machine cannot reach
     # huggingface.co; the download step runs on the login node.
     checkpoint_hf_repo: "esbglab/Claspp_forward"
-    checkpoint_revision: "main"
+    # Pinned like the git commits above. modeling_esm.py and
+    # configuration_esm.py are identical in this Hugging Face revision and in
+    # the GitHub commit, so the pinned code and these weights belong together.
+    # The folder is about 5.4 GB.
+    checkpoint_revision: "bfc46e12a6a7b306f9bf5555beca9e45e36905be"
     checkpoint_name: "finalCheckpoint_25_05_11"
     checkpoint_dir: "resources/models/claspp"
     checkpoint_local_path: null

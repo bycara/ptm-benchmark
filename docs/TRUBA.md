@@ -83,8 +83,11 @@ ClasPP's GitHub repository carries the code but no weights. The same code plus
 the trained checkpoint is in its Hugging Face copy, so `setup_all` downloads
 `finalCheckpoint_25_05_11/` from `esbglab/Claspp_forward` into
 `resources/models/claspp/` and links it into the checkout, because
-`claspp_forward.py` loads it by a path relative to its own folder. The download
-is about an ESM-2 150M model in size. If the login node cannot reach
+`claspp_forward.py` loads it by a path relative to its own folder. The folder
+is about 5.4 GB, and the revision is pinned in `config/config.yaml` like the
+git commits: `modeling_esm.py` and `configuration_esm.py` are byte-identical in
+that revision and in the pinned GitHub commit, so the code the workflow checks
+out and these weights are the same pair the authors published. If the login node cannot reach
 huggingface.co, fetch the folder yourself (`git lfs clone
 https://huggingface.co/esbglab/Claspp_forward`) and set
 `tools.claspp.checkpoint_local_path` to it; the rest of the run never needs the
