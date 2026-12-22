@@ -1,0 +1,12 @@
+# Just enough to download the ClasPP checkpoint from Hugging Face, so the
+# download does not wait for the ~3 GB torch environment to be built and can be
+# retried on its own. Runs on the login node.
+name: ptm-hfhub
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - huggingface_hub>=0.30,<3.0
