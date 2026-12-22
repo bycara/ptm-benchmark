@@ -1,0 +1,23 @@
+# ClasPP (gravelCompBio/Claspp_forward @ 3f1b5bd), pinned as its README asks,
+# plus huggingface_hub for the checkpoint download and GNU time for profiling.
+#
+# The torch 2.7.1 wheel on PyPI is the CUDA 12.6 build, which still carries
+# Volta (sm_70) kernels, so it runs on the V100s of akya-cuda; CUDA minor
+# version compatibility covers a 12.1 or newer driver. If the node's driver is
+# older, install torch from the cu121 index instead.
+name: ptm-claspp
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.9.23
+  - pip
+  - time
+  - pip:
+      - numpy==2.0.2
+      - transformers==4.53.2
+      - datasets==4.0.0
+      - torch==2.7.1
+      # transformers pulls this in; it is named so the download rule can rely
+      # on it, and left to pip's resolver so it stays the version it wants.
+      - huggingface_hub>=0.30,<1.0

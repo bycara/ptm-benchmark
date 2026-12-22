@@ -181,6 +181,45 @@ rule timing_deepphos:
         """
 
 
+rule timing_claspp:
+    """Times the peptide conversion with the scoring, as the prediction rule does."""
+    input:
+        fasta=f"{OUT}/{{dataset}}/claspp/timing/batch.fasta",
+        repo=f"{RES}/tools/claspp/repo.ok",
+        checkpoint=f"{RES}/tools/claspp/checkpoint.ok",
+    output:
+        runs=f"{OUT}/{{dataset}}/claspp/timing/timing_runs.tsv",
+        summary=f"{OUT}/{{dataset}}/claspp/timing/timing_summary.tsv",
+    params:
+        repo=repo_dir("claspp"),
+        batch=CLP.get("batch_size", 100),
+        repeats=TIMING.get("repeats", 3),
+        warmup=TIMING.get("warmup", 1),
+    log:
+        "logs/timing_claspp/{dataset}.log",
+    threads: CLP["slurm"]["cpus"]
+    resources:
+        slurm_partition=CLP["slurm"]["partition"],
+        nodes=CLP["slurm"].get("nodes", 1),
+        gres=f"gpu:{CLP['slurm']['gpus']}",
+        cpus_per_task=CLP["slurm"]["cpus"],
+        mem_mb=CLP["slurm"]["mem_mb"],
+        runtime=CLP["slurm"]["runtime"],
+    conda:
+        "../envs/claspp.yaml"
+    shell:
+        """
+        (
+        export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+        python {SRC}/timing_batch.py --out-dir $(dirname {output.summary}) --label claspp \
+            --dataset {wildcards.dataset} --input-fasta {input.fasta} \
+            --repeats {params.repeats} --warmup {params.warmup} -- \
+            bash {SRC}/run_claspp.sh {params.repo} {input.fasta} '{{out}}' \
+                {RESIDUES} {params.batch}
+        ) > {log} 2>&1
+        """
+
+
 rule timing_summary:
     input:
         expand(f"{OUT}/{{dataset}}/{{tool}}/timing/timing_summary.tsv",
@@ -423,6 +462,44 @@ rule robustness_deepphos:
             --out-dir $(dirname {output}) --timeout {params.timeout} -- \
             bash $(realpath {SRC})/run_deepphos.sh $(realpath {params.repo}) \
                 '{{input}}' '{{out}}' {RESIDUES}
+        ) > {log} 2>&1
+        """
+
+
+rule robustness_claspp:
+    """The tier covers the peptide conversion, which ClasPP needs to be scorable."""
+    input:
+        cases=f"{OUT}/robustness/cases/cases.json",
+        repo=f"{RES}/tools/claspp/repo.ok",
+        checkpoint=f"{RES}/tools/claspp/checkpoint.ok",
+    output:
+        f"{OUT}/robustness/claspp/robustness.tsv",
+    params:
+        repo=repo_dir("claspp"),
+        batch=CLP.get("batch_size", 100),
+        timeout=ROBUST.get("timeout", 900),
+    log:
+        "logs/robustness/claspp.log",
+    threads: CLP["slurm"]["cpus"]
+    resources:
+        slurm_partition=CLP["slurm"]["partition"],
+        nodes=CLP["slurm"].get("nodes", 1),
+        gres=f"gpu:{CLP['slurm']['gpus']}",
+        cpus_per_task=CLP["slurm"]["cpus"],
+        mem_mb=CLP["slurm"]["mem_mb"],
+        runtime=CLP["slurm"]["runtime"],
+    conda:
+        "../envs/claspp.yaml"
+    shell:
+        """
+        (
+        export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+        python {SRC}/robustness_run.py --cases {input.cases} --tool claspp \
+            --out-dir $(dirname {output}) --timeout {params.timeout} \
+            --output-glob predictions.tsv -- \
+            bash $(realpath {SRC})/run_claspp.sh $(realpath {params.repo}) \
+                '{{input}}' '{{out}}' {RESIDUES} {params.batch} \
+                '{{out}}/predictions.tsv'
         ) > {log} 2>&1
         """
 
