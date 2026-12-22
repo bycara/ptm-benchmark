@@ -8,7 +8,7 @@ configfile: "config/config.yaml"
 
 
 DATASETS = config["datasets"]
-TOOLS = ["deepmvp", "mtprompt", "musitedeep", "deepphos"]
+TOOLS = ["deepmvp", "mtprompt", "musitedeep", "deepphos", "claspp"]
 RESIDUES = "".join(config["residues"])
 RAW = config["data"]["raw_dir"]
 PROC = config["data"]["processed_dir"]
@@ -29,6 +29,7 @@ include: "rules/deepmvp.smk"
 include: "rules/mtprompt.smk"
 include: "rules/musitedeep.smk"
 include: "rules/deepphos.smk"
+include: "rules/claspp.smk"
 include: "rules/evaluate.smk"
 include: "rules/extra.smk"
 
@@ -54,6 +55,8 @@ localrules:
     musitedeep_normalize,
     deepphos_patch,
     deepphos_normalize,
+    claspp_checkpoint,
+    claspp_normalize,
     evaluate,
     summary,
     per_protein_summary,
@@ -104,3 +107,4 @@ rule setup_all:
         f"{RES}/tools/mtprompt/full_precision.ok",
         f"{RES}/tools/musitedeep/python3.ok",
         f"{RES}/tools/deepphos/python3.ok",
+        f"{RES}/tools/claspp/checkpoint.ok",

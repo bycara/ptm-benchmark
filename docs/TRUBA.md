@@ -1,7 +1,7 @@
 # Running the phosphosite predictors on TRUBA
 
-This workflow covers four tools: DeepMVP, MTPrompt-PTM, MusiteDeep and
-DeepPhos. It downloads EPSD, dbPSP and PhosPhAt, builds a FASTA and a label
+This workflow covers five tools: DeepMVP, MTPrompt-PTM, MusiteDeep, DeepPhos
+and ClasPP. It downloads EPSD, dbPSP and PhosPhAt, builds a FASTA and a label
 file for each, runs every tool on TRUBA GPU nodes through Slurm, writes the
 metrics of the proposal, and compares the tools with the statistical tests of
 the plan.
@@ -41,7 +41,7 @@ sinfo -s | grep -i cuda
 sacctmgr show assoc user=$USER format=account,partition%30,qos%30
 ```
 
-All four tools default to `akya-cuda` (4x V100 16 GB per node). TRUBA rejects a
+All five tools default to `akya-cuda` (4x V100 16 GB per node). TRUBA rejects a
 GPU job unless it asks for a fixed number of cores per GPU *on one node*:
 10 per GPU on `akya-cuda`, 20 per GPU on `barbun-cuda` (2x P100 16 GB). If you
 switch partitions, change `cpus` with it. `palamut-cuda` and `kolyoz-cuda`
@@ -76,6 +76,30 @@ index, an implicit relative import and `DataFrame.as_matrix()`, which pandas
 removed), each patch is idempotent, and `src/patch_musitedeep.py` and
 `src/patch_deepphos.py` list exactly what they change. Their environments pin
 TensorFlow 1.15 with Keras 2.2.4 and 2.0.8, which is what their code loads.
+
+### ClasPP weights (downloaded from Hugging Face)
+
+ClasPP's GitHub repository carries the code but no weights. The same code plus
+the trained checkpoint is in its Hugging Face copy, so `setup_all` downloads
+`finalCheckpoint_25_05_11/` from `esbglab/Claspp_forward` into
+`resources/models/claspp/` and links it into the checkout, because
+`claspp_forward.py` loads it by a path relative to its own folder. The download
+is about an ESM-2 150M model in size. If the login node cannot reach
+huggingface.co, fetch the folder yourself (`git lfs clone
+https://huggingface.co/esbglab/Claspp_forward`) and set
+`tools.claspp.checkpoint_local_path` to it; the rest of the run never needs the
+site, since the GPU job sets `HF_HUB_OFFLINE`.
+
+ClasPP scores 12 PTM types at once for a 21 residue peptide, and only its
+phosphorylation columns are read here (`S_Phosphorylation`,
+`T_Phosphorylation`, `Y_Phosphorylation`). Its FASTA mode scrapes a peptide for
+every residue, de-duplicates them and reports scores per peptide with no
+protein or position, which cannot be scored against the labels, so the workflow
+builds the same 21mers itself (`src/claspp_input.py`) and uses the tool's
+peptide mode, which keeps the input order. Nothing in its model code is
+changed: the only accommodation is the batch size, which is lowered by one when
+a run would end on a batch holding a single peptide, since the tool squeezes
+the batch dimension away and crashes on that.
 
 ## 2. Fetch everything that needs the internet
 
@@ -197,7 +221,7 @@ from a cut. `test.py` rounds its probabilities to 3 decimals, which collapsed
 85% of EPSD's sites to exactly 0.0 and so pushed its AUROC towards 0.5 (a tie
 counts as half a correctly ordered pair); `src/patch_mtprompt.py` keeps the
 probabilities as the model computed them, so the AUROC comparison with the
-other three tools, which all write full precision, is fair. Nothing else
+other tools, which all write full precision, is fair. Nothing else
 about the tool changes.
 
 **MusiteDeep** (`duolinwang/MusiteDeep`, pinned commit) runs
@@ -220,6 +244,25 @@ loads `model_general_S,T.h5` and `model_general_Y.h5` through its own
 `model_net`, and writes the scores; it checks that DeepPhos kept exactly the
 sites the CSV offered before pairing them back up. The conversion is timed
 together with the scoring, since the tool cannot run without it.
+
+**ClasPP** (`gravelCompBio/Claspp_forward`, pinned commit) is an ESM-2 150M
+multi-label model: one forward pass gives a score for each of 12 PTM types on a
+21-residue peptide, and the benchmark reads its three phosphorylation columns.
+Its weights are downloaded from Hugging Face (see above). Its FASTA mode
+(`-S 1`) cuts a peptide for every residue of the protein, de-duplicates the
+peptides and reports one row per peptide with no protein or position, so the
+scores cannot be paired with the labels; `src/claspp_input.py` therefore writes
+the same 21mers itself, with `-` padding at the protein ends as the tool uses,
+and `src/run_claspp.sh` feeds them to the tool's peptide mode (`-S 0`), which
+keeps the input order. `src/normalize_claspp.py` pairs each output row with the
+site that produced it and fails if the peptide in the row is not the one that
+was sent, so a shifted output can never be reported as scores. The residue
+decides the column: the tool zeroes `S_Phosphorylation` for a T site and the
+other way round, and writes Y from its own output index. `claspp_forward.py`
+squeezes the batch dimension away, so a run that would end on a batch holding
+one peptide crashes; the batch size is lowered by one until that cannot happen
+(a single peptide is sent twice and the repeat dropped). The conversion is
+timed with the scoring, as for DeepPhos.
 
 **Quality metrics** (proposal 4 to 10) use `evaluation.threshold` (0.5) where
 a decision is needed. AUROC and MCC need no threshold. AUPRC and average
@@ -299,11 +342,11 @@ rows that came out and whether the tool said anything, and all of that
 evidence is kept in the table, so read `robustness.tsv` and correct the tier
 by hand where the automatic call is wrong.
 
-**Statistical tests.** With four tools these can now be run here.
+**Statistical tests.** With five tools these can now be run here.
 `statistical_tests` works per dataset, on the sites every tool scored, so the
 samples are paired:
 
-- Friedman over all four tools on a per-protein metric (MCC by default,
+- Friedman over all five tools on a per-protein metric (MCC by default,
   `--metric`), using the proteins all of them scored. It answers whether the
   tools differ at all.
 - Wilcoxon signed-rank on the same per-protein metric for each pair, as the

@@ -153,6 +153,31 @@ tools:
       mem_mb: 16000
       runtime: 180               # it reloads 5 models for S/T and 25 for Y
 
+  claspp:
+    repo: "https://github.com/gravelCompBio/Claspp_forward.git"
+    commit: "3f1b5bd6797ce9b9f9ce08d1ba10a8dfb72aaac6"
+    # The GitHub repository has the code but no weights. The same code plus the
+    # trained checkpoint is on Hugging Face, and claspp_forward.py loads the
+    # folder below by a path relative to the repository, so the workflow links
+    # it into the checkout. Set checkpoint_local_path to a folder you already
+    # downloaded (with git lfs, say) when the machine cannot reach
+    # huggingface.co; the download step runs on the login node.
+    checkpoint_hf_repo: "esbglab/Claspp_forward"
+    checkpoint_revision: "main"
+    checkpoint_name: "finalCheckpoint_25_05_11"
+    checkpoint_dir: "resources/models/claspp"
+    checkpoint_local_path: null
+    # Peptides per forward pass. ESM-2 150M on 21mers is small, so this is
+    # about throughput, not memory; lower it if the GPU runs out.
+    batch_size: 100
+    slurm:
+      partition: "akya-cuda"
+      nodes: 1
+      gpus: 1
+      cpus: 10
+      mem_mb: 16000
+      runtime: 180
+
   deepphos:
     repo: "https://github.com/USTC-HIlab/DeepPhos.git"
     commit: "6f943945c5c6473cb3b9f9caec1cdbf01f2b0a10"
