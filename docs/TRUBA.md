@@ -228,7 +228,15 @@ Residues a tool did not score are counted in `unscored`.
 
 **Cost metrics** (proposal 1 to 3). The full prediction run is profiled:
 wall-clock time and peak RAM from GNU time, peak VRAM from `nvidia-smi`
-sampled every second, and throughput as sequences and sites per second. For
+sampled every second, and throughput as sequences and sites per second. VRAM
+is the memory the tool's own processes hold, not the card's total: TensorFlow
+1.x (MusiteDeep, DeepPhos) reserves the whole card, and a job that can see
+every GPU of a shared node would otherwise count its neighbours' memory. Each
+`run.meta` records which was used as `gpu_mem_source=process` (per process) or
+`=device` (whole card, where nvidia-smi cannot report per process); a run
+profiled before this was added has no such line and measured the whole card,
+so its VRAM figure is not comparable - rerun it, or take VRAM from the
+`timing` tables, which were all measured the same way. For
 the batch-level comparison the statistical plan asks for, the `timing` rules
 run each tool on a fixed batch (`timing.batch_size`, 200 sequences) once as a
 warm-up and then `timing.repeats` times, and report the medians. That costs
