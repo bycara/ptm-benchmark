@@ -29,16 +29,27 @@ rule claspp_checkpoint:
         repo=repo_dir("claspp"),
     log:
         "logs/setup/claspp_checkpoint.log",
+    # The download is about 5.4 GB and runs on the login node, where TRUBA caps
+    # the CPU time of a process; every attempt continues where the last one
+    # stopped, because huggingface_hub keeps what it already has.
+    retries: 3
     conda:
-        "../envs/claspp.yaml"
+        "../envs/hfhub.yaml"
     shell:
         """
         (
+        # Keep the Hugging Face cache next to the workflow: the home quota is
+        # small, and older huggingface_hub versions put the blobs in $HOME.
+        export HF_HOME=$(realpath -m {RES}/cache/huggingface)
         python {SRC}/setup_claspp_checkpoint.py --hf-repo {params.hf_repo} \
             --revision {params.revision} --name {params.name} \
             --out-dir {params.out_dir} {params.local}
-        ln -sfn "$(realpath {params.out_dir}/{params.name})" \
-            "{params.repo}/{params.name}"
+        link="{params.repo}/{params.name}"
+        if [ -d "$link" ] && [ ! -L "$link" ]; then
+            echo "$link is a real folder, leaving it as it is" >&2
+        else
+            ln -sfn "$(realpath {params.out_dir}/{params.name})" "$link"
+        fi
         echo "{params.hf_repo}@{params.revision}:{params.name}" > {output}
         ) > {log} 2>&1
         """

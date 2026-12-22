@@ -91,7 +91,11 @@ out and these weights are the same pair the authors published. If the login node
 huggingface.co, fetch the folder yourself (`git lfs clone
 https://huggingface.co/esbglab/Claspp_forward`) and set
 `tools.claspp.checkpoint_local_path` to it; the rest of the run never needs the
-site, since the GPU job sets `HF_HUB_OFFLINE`.
+site, since the GPU job sets `HF_HUB_OFFLINE`. The download step runs in a small
+environment of its own, so it does not wait for ClasPP's torch environment to
+be built, keeps its cache under `resources/cache/huggingface` instead of the
+home quota, and is retried: when the login node's CPU-time limit kills it
+part-way, the next attempt continues from what is already on disk.
 
 ClasPP scores 12 PTM types at once for a 21 residue peptide, and only its
 phosphorylation columns are read here (`S_Phosphorylation`,
@@ -149,6 +153,25 @@ snakemake --profile profiles/truba results/statistics_summary.tsv
 `structure_summary.tsv` downloads from AlphaFold and `statistics_summary.tsv`
 only reads the finished predictions, so both run on the login node; timing and
 robustness submit short GPU jobs.
+
+### Adding a tool to results you already have
+
+Pulling a new tool also changes the shared rule files, and Snakemake's default
+rerun triggers then count the other tools' finished jobs as out of date, which
+would resubmit days of GPU work. Ask it to go by file times instead:
+
+```bash
+snakemake --profile profiles/truba -n --rerun-triggers mtime      # check first
+snakemake --profile profiles/truba --rerun-triggers mtime
+```
+
+`--rerun-triggers` takes a list, so it swallows anything after it: put the
+targets **before** the flag, or it fails with `invalid choice:
+results/...`.
+
+```bash
+snakemake --profile profiles/truba results/epsd/claspp/predictions.tsv --rerun-triggers mtime
+```
 
 ### Keeping Snakemake alive on the login node
 
