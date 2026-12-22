@@ -10,10 +10,21 @@ software-deployment-method: conda
 # /arf/scratch/<TRUBA_USERNAME>/snakemake-conda
 conda-prefix: "<CONDA_ENV_DIR>"
 latency-wait: 120
+# Keep the controller light. TRUBA's login nodes put a CPU-time limit on each
+# process, and a controller that polls Slurm every 10 s and re-solves an ILP
+# schedule after every job used it up after about 7 hours ("CPU time limit
+# exceeded"). Greedy scheduling and a 60 s status poll cut that by a lot.
+scheduler: greedy
+seconds-between-status-checks: 60
+max-status-checks-per-second: 1
 printshellcmds: true
 rerun-incomplete: true
 keep-going: true
 show-failed-logs: true
+# AlphaFold DB answers 429 Too Many Requests to parallel downloads, so only
+# one structure_rsa job (login node) downloads at a time.
+resources:
+  - alphafold=1
 
 default-resources:
   slurm_account: "<TRUBA_ACCOUNT>"

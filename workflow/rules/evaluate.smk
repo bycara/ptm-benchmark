@@ -14,6 +14,9 @@ rule evaluate:
     params:
         prefix=f"{OUT}/{{dataset}}/{{tool}}/profile/run",
         threshold=config["evaluation"]["threshold"],
+    # Cheap login-node step: run it as soon as its input exists, before
+    # the next GPU job takes the free slot (see profiles/truba/config.yaml).
+    priority: 50
     log:
         "logs/evaluate/{dataset}_{tool}.log",
     conda:

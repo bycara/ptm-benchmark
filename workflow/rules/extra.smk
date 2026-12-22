@@ -196,7 +196,12 @@ rule timing_summary:
 # --------------------------------------------------------------------------
 
 rule structure_rsa:
-    """Downloads AlphaFold models, so it runs on the login node."""
+    """Downloads AlphaFold models, so it runs on the login node.
+
+    AlphaFold DB rate-limits clients (HTTP 429), so the per-dataset jobs take
+    the `alphafold` resource, which the TRUBA profile caps at 1: they run one
+    after the other instead of all at once.
+    """
     input:
         fasta=f"{PROC}/{{dataset}}/proteins.fasta",
         id_map=lambda w: [f"{RAW}/{w.dataset}/id_map.tsv"] if id_map_cfg(w.dataset) else [],
@@ -211,6 +216,11 @@ rule structure_rsa:
         id_map=lambda w, input: f"--id-map {input.id_map[0]}" if input.id_map else "",
     log:
         "logs/structure_rsa/{dataset}.log",
+    resources:
+        alphafold=1,
+    # A CPU-time kill on the login node is retried; downloads and per-protein
+    # results are cached, so each attempt continues where the last stopped.
+    retries: 3
     conda:
         "../envs/structure.yaml"
     shell:

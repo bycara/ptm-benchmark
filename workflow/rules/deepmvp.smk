@@ -46,6 +46,9 @@ rule deepmvp_normalize:
         f"{OUT}/{{dataset}}/deepmvp/raw/site_prediction.tsv",
     output:
         f"{OUT}/{{dataset}}/deepmvp/predictions.tsv",
+    # Cheap login-node step: run it as soon as its input exists, before
+    # the next GPU job takes the free slot (see profiles/truba/config.yaml).
+    priority: 50
     log:
         "logs/deepmvp_normalize/{dataset}.log",
     conda:

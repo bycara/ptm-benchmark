@@ -123,6 +123,33 @@ snakemake --profile profiles/truba results/statistics_summary.tsv
 only reads the finished predictions, so both run on the login node; timing and
 robustness submit short GPU jobs.
 
+### Keeping Snakemake alive on the login node
+
+TRUBA limits the CPU time of every process on the login node (5 minutes soft,
+6 minutes hard on arf-ui1). Snakemake's controller uses little CPU, but over a
+day of waiting for the GPU queue it reaches the limit and is killed (`CPU time
+limit exceeded` or `Killed` in tmux) while its Slurm jobs keep running.
+
+Start the run with `src/truba_snakemake.sh` instead of calling `snakemake`
+directly. When Snakemake is killed, the script waits until `squeue -u $USER`
+is empty (so nothing is submitted twice; jobs that finish meanwhile are kept),
+clears the lock and starts it again with a fresh CPU budget. It stops when
+Snakemake ends on its own or after 30 restarts.
+
+```bash
+tmux new -s ptm          # or: tmux attach -t ptm
+conda activate snakemake
+bash src/truba_snakemake.sh
+```
+
+Because it waits for an empty queue, other Slurm jobs of yours delay a
+restart. The heavy login-node steps are cheap or resumable (the bootstrap in
+`statistical_tests.py` runs in seconds; `structure_rsa` caches each protein
+and is retried), so each fits in its own CPU budget. The controller is not
+run as a Slurm job, because the AlphaFold and UniProt downloads need the
+login node's internet access and TRUBA's CPU partitions expect whole-node
+sized jobs.
+
 Check jobs with `squeue -u $USER`. Slurm logs go to `.snakemake/slurm_logs/`,
 tool logs to `logs/`.
 
@@ -166,7 +193,12 @@ with only the `phosphorylation_st` and `phosphorylation_y` models.
 each for `Phosphorylation_S`, `_T` and `_Y`. The model crashes on proteins
 longer than 1024 residues, so those are split into overlapping 1022-residue
 windows and each site keeps the score from the window where it is farthest
-from a cut. Its scores are rounded to 3 decimals by the tool itself.
+from a cut. `test.py` rounds its probabilities to 3 decimals, which collapsed
+85% of EPSD's sites to exactly 0.0 and so pushed its AUROC towards 0.5 (a tie
+counts as half a correctly ordered pair); `src/patch_mtprompt.py` keeps the
+probabilities as the model computed them, so the AUROC comparison with the
+other three tools, which all write full precision, is fair. Nothing else
+about the tool changes.
 
 **MusiteDeep** (`duolinwang/MusiteDeep`, pinned commit) runs
 `MusiteDeep_Keras2.0/MusiteDeep/predict_batch.py -predict-type general`, which
@@ -196,7 +228,15 @@ Residues a tool did not score are counted in `unscored`.
 
 **Cost metrics** (proposal 1 to 3). The full prediction run is profiled:
 wall-clock time and peak RAM from GNU time, peak VRAM from `nvidia-smi`
-sampled every second, and throughput as sequences and sites per second. For
+sampled every second, and throughput as sequences and sites per second. VRAM
+is the memory the tool's own processes hold, not the card's total: TensorFlow
+1.x (MusiteDeep, DeepPhos) reserves the whole card, and a job that can see
+every GPU of a shared node would otherwise count its neighbours' memory. Each
+`run.meta` records which was used as `gpu_mem_source=process` (per process) or
+`=device` (whole card, where nvidia-smi cannot report per process); a run
+profiled before this was added has no such line and measured the whole card,
+so its VRAM figure is not comparable - rerun it, or take VRAM from the
+`timing` tables, which were all measured the same way. For
 the batch-level comparison the statistical plan asks for, the `timing` rules
 run each tool on a fixed batch (`timing.batch_size`, 200 sequences) once as a
 warm-up and then `timing.repeats` times, and report the medians. That costs

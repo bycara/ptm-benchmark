@@ -23,6 +23,7 @@ Downloads are cached, so a rerun only fetches what is new.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import csv
 import re
@@ -52,35 +53,94 @@ ISOFORM_SUFFIX = re.compile(r"\.\d+$")
 UNIPROT_ACC = re.compile(
     r"^([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})$")
 URL = "https://alphafold.ebi.ac.uk/files/AF-{acc}-F1-model_v{version}.pdb"
+API = "https://alphafold.ebi.ac.uk/api/prediction/{acc}"
+USER_AGENT = "ptm-benchmark/1.0"
 
 
-def fetch_model(acc: str, cache: Path, version: int, retries: int = 2) -> Path | None:
-    path = cache / f"AF-{acc}-F1.pdb"
-    missing = cache / f"AF-{acc}-F1.missing"
-    if path.exists():
-        return path
-    if missing.exists():
-        return None
-    url = URL.format(acc=acc, version=version)
+class DownloadFailed(Exception):
+    """A model could not be fetched, for a reason other than 'it does not exist'."""
+
+
+def _get(url: str, retries: int, backoff: float, max_wait: float) -> bytes | None:
+    """GET a URL; None on 404. Retries 429 and 5xx, honouring Retry-After.
+
+    AlphaFold DB answers 429 Too Many Requests when a client asks too fast, so a
+    429 is waited out (as long as the server asks, up to max_wait) rather than
+    being fatal.
+    """
     for attempt in range(retries + 1):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "ptm-benchmark/1.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
             with urllib.request.urlopen(req, timeout=120) as resp:
-                data = resp.read()
-            path.write_bytes(data)
-            return path
+                return resp.read()
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
-                missing.write_text(f"{url}\n404\n")
                 return None
+            if exc.code not in (408, 429) and exc.code < 500:
+                raise DownloadFailed(f"{url}: {exc}") from exc
             if attempt == retries:
-                raise SystemExit(f"AlphaFold request failed for {acc}: {exc}")
-            time.sleep(3 * 2 ** attempt)
-        except Exception as exc:
+                raise DownloadFailed(f"{url}: {exc} (after {retries} retries)") from exc
+            wait = backoff * 2 ** attempt
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
+            if retry_after and retry_after.strip().isdigit():
+                wait = max(wait, float(retry_after))
+            wait = min(wait, max_wait)
+            print(f"[alphafold] {exc.code} for {url}, waiting {wait:.0f} s", file=sys.stderr)
+            time.sleep(wait)
+        except Exception as exc:  # network hiccup, timeout, reset
             if attempt == retries:
-                raise SystemExit(f"AlphaFold request failed for {acc}: {exc}")
-            time.sleep(3 * 2 ** attempt)
+                raise DownloadFailed(f"{url}: {exc} (after {retries} retries)") from exc
+            time.sleep(min(backoff * 2 ** attempt, max_wait))
     return None
+
+
+def fetch_model(acc: str, cache: Path, version: int, retries: int = 6,
+                backoff: float = 5.0, max_wait: float = 300.0,
+                interval: float = 0.0) -> Path | None:
+    """The cached model for acc, downloading it if needed; None if AFDB has none.
+
+    The file for model_version is tried first. AlphaFold DB's website serves
+    only the current release, so when that file is gone the prediction API is
+    asked for the current model's URL before the protein is called missing.
+    """
+    path = cache / f"AF-{acc}-F1.pdb"
+    # The marker name changed when the API fallback was added, so markers
+    # written by the old code (".missing", set on a plain 404 for one version)
+    # are ignored and those proteins are asked for again.
+    absent = cache / f"AF-{acc}-F1.absent"
+    if path.exists():
+        return path
+    if absent.exists():
+        return None
+    if interval:
+        time.sleep(interval)
+    url = URL.format(acc=acc, version=version)
+    data = _get(url, retries, backoff, max_wait)
+    if data is None:
+        meta = _get(API.format(acc=acc), retries, backoff, max_wait)
+        pdb_url = None
+        if meta:
+            try:
+                entries = json.loads(meta)
+            except ValueError:
+                entries = []
+            for entry in entries if isinstance(entries, list) else []:
+                if entry.get("pdbUrl") and str(entry.get("modelEntityId", entry.get(
+                        "entryId", ""))).startswith(f"AF-{acc}-F1"):
+                    pdb_url = entry["pdbUrl"]
+                    break
+            if pdb_url is None and isinstance(entries, list) and entries:
+                pdb_url = entries[0].get("pdbUrl")
+        if pdb_url:
+            data = _get(pdb_url, retries, backoff, max_wait)
+            url = pdb_url
+    if data is None:
+        absent.write_text(f"{url}\n404\n")
+        return None
+    tmp = path.with_suffix(".pdb.part")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    return path
 
 
 def load_id_map(path: str | None) -> dict[str, str]:
@@ -177,6 +237,34 @@ def residue_rows(path: Path, pid: str, seq: str, residues: set[str], threshold: 
     return rows, None
 
 
+def cached_residue_rows(path: Path, pid: str, seq: str, residues: set[str],
+                        threshold: float, align: bool, min_identity: float,
+                        rows_cache: Path) -> tuple[list[dict], dict | None]:
+    """residue_rows, remembered on disk per protein.
+
+    The login node stops any process after a few minutes of CPU time, and
+    Shrake-Rupley on a couple of hundred models can take longer. Keeping each
+    protein's result means a killed run (Snakemake retries the job) carries on
+    where it stopped instead of starting over.
+    """
+    key = hashlib.sha256(json.dumps(
+        [pid, seq, sorted(residues), threshold, align, min_identity,
+         path.name, path.stat().st_size]).encode()).hexdigest()[:24]
+    cached = rows_cache / f"{key}.json"
+    if cached.exists():
+        data = json.loads(cached.read_text())
+        return data["rows"], data["problem"]
+    rows, problem = residue_rows(path, pid, seq, residues, threshold,
+                                 align=align, min_identity=min_identity)
+    tmp = cached.with_suffix(".part")
+    # aligned positions come back from Biopython as numpy integers, which json
+    # cannot write; .item() turns any numpy scalar into the plain Python value
+    tmp.write_text(json.dumps({"rows": rows, "problem": problem},
+                              default=lambda o: o.item() if hasattr(o, "item") else str(o)))
+    tmp.replace(cached)
+    return rows, problem
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -195,10 +283,19 @@ def main() -> None:
                     help="require the model sequence to be identical, instead of aligning")
     ap.add_argument("--min-identity", type=float, default=0.8,
                     help="least share of the sequence that must match the model")
+    ap.add_argument("--request-interval", type=float, default=0.2,
+                    help="seconds to wait before each new download, to stay under "
+                         "AlphaFold DB's rate limit")
+    ap.add_argument("--max-failed-fraction", type=float, default=0.1,
+                    help="fail the job if more than this share of the proteins tried "
+                         "could not be downloaded (after retries); below it, they are "
+                         "skipped and counted in the report")
     args = ap.parse_args()
 
     residues = set(args.residues.upper())
     args.cache_dir.mkdir(parents=True, exist_ok=True)
+    rows_cache = args.cache_dir / "rsa_rows"
+    rows_cache.mkdir(exist_ok=True)
     report = {"fasta": args.fasta, "rsa_threshold": args.rsa_threshold,
               "max_proteins": args.max_proteins, "id_map": args.id_map,
               "skipped": Counter(), "examples": []}
@@ -220,13 +317,21 @@ def main() -> None:
         if args.max_proteins and done >= args.max_proteins:
             break
         tried += 1
-        path = fetch_model(acc, args.cache_dir, args.model_version)
+        try:
+            path = fetch_model(acc, args.cache_dir, args.model_version,
+                               interval=args.request_interval)
+        except DownloadFailed as exc:
+            print(f"AlphaFold request failed for {acc}: {exc}", file=sys.stderr)
+            report["skipped"]["download_failed"] += 1
+            if len(report["examples"]) < 5:
+                report["examples"].append(f"{pid}: {exc}")
+            continue
         if path is None:
             report["skipped"]["no_alphafold_model"] += 1
             continue
-        res_rows, problem = residue_rows(path, pid, seq, residues, args.rsa_threshold,
-                                         align=not args.no_align,
-                                         min_identity=args.min_identity)
+        res_rows, problem = cached_residue_rows(path, pid, seq, residues,
+                                                args.rsa_threshold, not args.no_align,
+                                                args.min_identity, rows_cache)
         if problem:
             report["skipped"][problem["code"]] += 1
             if len(report["examples"]) < 5:
@@ -239,7 +344,14 @@ def main() -> None:
     report["proteins_with_structure"] = done
     report["proteins_matched_by_alignment"] = aligned
     report["sites"] = len(rows)
+    failed = report["skipped"]["download_failed"]
     report["skipped"] = dict(report["skipped"])
+    if tried and failed / tried > args.max_failed_fraction:
+        # Leave no output, so Snakemake reruns the job; the cache keeps what
+        # was downloaded, so the rerun only asks for the rest.
+        print(json.dumps(report, indent=2), file=sys.stderr)
+        raise SystemExit(f"{failed} of {tried} AlphaFold downloads failed; rerun later "
+                         "(downloaded models are cached)")
 
     write_tsv(rows, args.out,
               ["protein", "position", "residue", "sasa", "rsa", "plddt", "exposed",
