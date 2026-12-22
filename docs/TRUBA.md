@@ -154,6 +154,25 @@ snakemake --profile profiles/truba results/statistics_summary.tsv
 only reads the finished predictions, so both run on the login node; timing and
 robustness submit short GPU jobs.
 
+### Adding a tool to results you already have
+
+Pulling a new tool also changes the shared rule files, and Snakemake's default
+rerun triggers then count the other tools' finished jobs as out of date, which
+would resubmit days of GPU work. Ask it to go by file times instead:
+
+```bash
+snakemake --profile profiles/truba -n --rerun-triggers mtime      # check first
+snakemake --profile profiles/truba --rerun-triggers mtime
+```
+
+`--rerun-triggers` takes a list, so it swallows anything after it: put the
+targets **before** the flag, or it fails with `invalid choice:
+results/...`.
+
+```bash
+snakemake --profile profiles/truba results/epsd/claspp/predictions.tsv --rerun-triggers mtime
+```
+
 ### Keeping Snakemake alive on the login node
 
 TRUBA limits the CPU time of every process on the login node (5 minutes soft,
