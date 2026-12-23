@@ -63,11 +63,19 @@ sources:
     # proteome and the sites are located by matching each peptide to it.
     url: "https://phosphat.uni-hohenheim.de/Phosphat_20221017.csv"
     local_path: null
-    columns: {protein: null, position: null, residue: null, sequence: null, peptide: null}
+    # The table's "sequence" column holds the phosphopeptide, not the protein,
+    # so it is switched off: taking it scored 13-residue peptides instead of
+    # proteins, which is why this dataset was near chance for every tool.
+    columns: {protein: null, position: null, residue: null, sequence: "none", peptide: null}
     # Sites are found by matching the modified peptide to the protein, which
     # works whatever the table's own position column means.
     site_mode: peptide
     sequence_source: reference
+    # Sequences come from the TAIR10 proteome, never from the table.
+    sequence_priority: reference
+    # The table's id column may hold accessions while TAIR10 is keyed by AGI
+    # code, so the same mapping metric 11 uses translates them here too.
+    protein_id_map: true
     # AlphaFold DB is keyed by UniProt accession while PhosPhAt ids are AGI
     # codes, so metric 11 needs this translation table. One UniProtKB query
     # for Arabidopsis thaliana (organism 3702), with the Araport cross-

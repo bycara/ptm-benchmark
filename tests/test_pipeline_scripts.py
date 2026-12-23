@@ -146,6 +146,96 @@ def test_prepare_peptides_against_reference(tmp_path):
     assert report["dropped"]["peptide_not_found"] == 1
 
 
+def test_prepare_prefers_the_reference_over_a_peptide_sequence_column(tmp_path):
+    """PhosPhAt's "sequence" column holds the phosphopeptide, not the protein.
+
+    Taking it made every dataset row a 13-residue "protein", so the benchmark
+    scored peptides and every tool came out near chance.
+    """
+    ref = tmp_path / "ref.fa"
+    ref.write_text(f">AT1G01010.1 pep chromosome:TAIR10\n{PROT_A}\n")
+    raw = tmp_path / "phosphat.csv"
+    raw.write_text("code,sequence,pep_sequence\n"
+                   "AT1G01010.1,SLLTSEER,SLLT(pS)EER\n")
+
+    out = tmp_path / "bug"
+    run("prepare_dataset.py", "--dataset", "phosphat", "--raw", raw, "--out-dir", out,
+        "--sequence-source", "reference", "--reference-fasta", ref, "--site-mode", "peptide")
+    seqs = {i: s for i, _, s in read_fasta(out / "proteins.fasta")}
+    assert seqs == {"AT1G01010.1": "SLLTSEER"}          # the old behaviour: a peptide
+
+    out2 = tmp_path / "fixed"
+    run("prepare_dataset.py", "--dataset", "phosphat", "--raw", raw, "--out-dir", out2,
+        "--sequence-source", "reference", "--reference-fasta", ref, "--site-mode", "peptide",
+        "--sequence-priority", "reference")
+    seqs = {i: s for i, _, s in read_fasta(out2 / "proteins.fasta")}
+    assert seqs == {"AT1G01010.1": PROT_A}              # the whole protein
+    sites = {(r["protein"], int(r["position"]), r["residue"]) for r in read_tsv(out2 / "sites.tsv")}
+    assert sites == {("AT1G01010.1", 11, "S")}
+    report = json.loads((out2 / "prep_report.json").read_text())
+    assert report["sequence_source"] == {"reference": 1}
+    assert report["sequence_priority"] == "reference"
+
+
+def test_prepare_can_switch_off_a_sequence_column(tmp_path):
+    """A protein the reference does not have is dropped, not read as a peptide."""
+    ref = tmp_path / "ref.fa"
+    ref.write_text(f">AT1G01010.1 pep\n{PROT_A}\n")
+    raw = tmp_path / "phosphat.csv"
+    raw.write_text("code,sequence,pep_sequence\n"
+                   "AT1G01010.1,SLLTSEER,SLLT(pS)EER\n"
+                   "AT9G99999.1,KKTSY,KKT(pS)Y\n")
+    out = tmp_path / "out"
+    run("prepare_dataset.py", "--dataset", "phosphat", "--raw", raw, "--out-dir", out,
+        "--sequence-source", "reference", "--reference-fasta", ref, "--site-mode", "peptide",
+        "--sequence-priority", "reference", "--columns", json.dumps({"sequence": "none"}))
+    seqs = {i: s for i, _, s in read_fasta(out / "proteins.fasta")}
+    assert seqs == {"AT1G01010.1": PROT_A}
+    report = json.loads((out / "prep_report.json").read_text())
+    assert report["columns"]["sequence"] is None
+    assert report["dropped"]["protein_without_sequence"] == 1
+
+
+def test_prepare_translates_ids_with_an_id_map(tmp_path):
+    """Table keyed by accession, reference keyed by AGI code."""
+    ref = tmp_path / "ref.fa"
+    ref.write_text(f">AT1G01010.1 pep\n{PROT_A}\n")
+    id_map = tmp_path / "id_map.tsv"
+    id_map.write_text(f"source_id\tuniprot\treviewed\nAT1G01010.1\t{ACC_A}\t1\n")
+    raw = tmp_path / "t.csv"
+    raw.write_text(f"uniprot,pep_sequence\n{ACC_A},SLLT(pS)EER\n")
+    out = tmp_path / "out"
+    run("prepare_dataset.py", "--dataset", "phosphat", "--raw", raw, "--out-dir", out,
+        "--sequence-source", "reference", "--reference-fasta", ref, "--site-mode", "peptide",
+        "--sequence-priority", "reference", "--protein-id-map", id_map)
+    seqs = {i: s for i, _, s in read_fasta(out / "proteins.fasta")}
+    assert seqs == {ACC_A: PROT_A}
+    sites = {(r["protein"], int(r["position"])) for r in read_tsv(out / "sites.tsv")}
+    assert sites == {(ACC_A, 11)}
+
+
+def test_prepare_switches_to_the_id_column_the_reference_knows(tmp_path):
+    """Two id columns, and the named one is not the proteome's."""
+    ref = tmp_path / "ref.fa"
+    ref.write_text(f">AT1G01010.1 pep\n{PROT_A}\n>AT2G02020.1 pep\n{PROT_B}\n")
+    raw = tmp_path / "t.csv"
+    raw.write_text("uniprot,locus,pep_sequence\n"
+                   "XX_1,AT1G01010.1,SLLT(pS)EER\n"
+                   "XX_2,AT2G02020.1,KKT(pS)Y\n")
+    out = tmp_path / "out"
+    proc = run("prepare_dataset.py", "--dataset", "phosphat", "--raw", raw, "--out-dir", out,
+               "--sequence-source", "reference", "--reference-fasta", ref,
+               "--site-mode", "peptide", "--sequence-priority", "reference")
+    report = json.loads((out / "prep_report.json").read_text())
+    assert report["protein_column_switched"]["from"] == "uniprot"
+    assert report["protein_column_switched"]["to"] == "locus"
+    assert report["reference_match"]["locus"] == 1.0
+    assert report["columns"]["protein"] == "locus"
+    seqs = {i: s for i, _, s in read_fasta(out / "proteins.fasta")}
+    assert seqs == {"AT1G01010.1": PROT_A, "AT2G02020.1": PROT_B}
+    assert "reading the table again" in proc.stderr
+
+
 def test_prepare_sampling_is_reproducible(tmp_path):
     seqs = {f"P{i:05d}": "MS" + "A" * 20 for i in range(30)}
     raw = tmp_path / "t.tsv"

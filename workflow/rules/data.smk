@@ -55,6 +55,7 @@ rule prepare_dataset:
     input:
         raw=f"{RAW}/{{dataset}}/source.download",
         ref=lambda w: [f"{RAW}/{w.dataset}/reference.fasta.gz"] if needs_reference(w.dataset) else [],
+        idmap=lambda w: [f"{RAW}/{w.dataset}/id_map.tsv"] if needs_id_map_for_prep(w.dataset) else [],
     output:
         fasta=f"{PROC}/{{dataset}}/proteins.fasta",
         sites=f"{PROC}/{{dataset}}/sites.tsv",
@@ -65,6 +66,8 @@ rule prepare_dataset:
         seq_source=lambda w: source_cfg(w.dataset).get("sequence_source", "auto"),
         site_mode=lambda w: source_cfg(w.dataset).get("site_mode", "auto"),
         ref=lambda w, input: f"--reference-fasta {input.ref[0]}" if input.ref else "",
+        priority=lambda w: source_cfg(w.dataset).get("sequence_priority", "download"),
+        idmap=lambda w, input: f"--protein-id-map {input.idmap[0]}" if input.idmap else "",
         max_prot=(f"--max-proteins {config['sampling']['max_proteins']}"
                   if config["sampling"].get("max_proteins") else ""),
         max_len=(f"--max-length {config['sampling']['max_length']}"
@@ -83,6 +86,7 @@ rule prepare_dataset:
         " --out-dir $(dirname {output.fasta})"
         " --columns {params.columns}"
         " --sequence-source {params.seq_source} {params.ref}"
+        " --sequence-priority {params.priority} {params.idmap}"
         " --site-mode {params.site_mode}"
         " --uniprot-cache {params.up_cache}"
         " --uniprot-batch-size {params.up_batch} --uniprot-retries {params.up_retries}"
