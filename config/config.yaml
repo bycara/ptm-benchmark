@@ -66,7 +66,10 @@ sources:
     # The table's "sequence" column holds the phosphopeptide, not the protein,
     # so it is switched off: taking it scored 13-residue peptides instead of
     # proteins, which is why this dataset was near chance for every tool.
-    columns: {protein: null, position: null, residue: null, sequence: "none", peptide: null}
+    # "code" holds the AGI code: TAIR10 knows 99.6% of its values, against 65.9%
+    # for the "uniprot" column, which preparation would otherwise pick by name
+    # and which loses a third of the proteins (see prep_report.reference_match).
+    columns: {protein: "code", position: null, residue: null, sequence: "none", peptide: null}
     # Sites are found by matching the modified peptide to the protein, which
     # works whatever the table's own position column means.
     site_mode: peptide

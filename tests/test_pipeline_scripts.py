@@ -236,6 +236,33 @@ def test_prepare_switches_to_the_id_column_the_reference_knows(tmp_path):
     assert "reading the table again" in proc.stderr
 
 
+def test_prepare_id_diagnostic_ignores_numbers_and_an_explicit_column(tmp_path):
+    """An Ensembl header carries words from the description, so "1" is a key."""
+    ref = tmp_path / "ref.fa"
+    ref.write_text(f">AT1G01010.1 pep chromosome:TAIR10:1:3631:5899:1 "
+                   f"description:NAC domain-containing protein 1\n{PROT_A}\n")
+    raw = tmp_path / "t.csv"
+    raw.write_text("uniprot,code,charge,pep_sequence\n"
+                   "XX_1,AT1G01010.1,1,SLLT(pS)EER\n")
+
+    out = tmp_path / "auto"
+    run("prepare_dataset.py", "--dataset", "phosphat", "--raw", raw, "--out-dir", out,
+        "--sequence-source", "reference", "--reference-fasta", ref, "--site-mode", "peptide",
+        "--sequence-priority", "reference")
+    report = json.loads((out / "prep_report.json").read_text())
+    assert "charge" not in report["reference_match"]          # a column of integers
+    assert report["reference_match"]["code"] == 1.0
+    assert report["protein_column_switched"]["to"] == "code"  # not "charge"
+
+    out2 = tmp_path / "named"
+    run("prepare_dataset.py", "--dataset", "phosphat", "--raw", raw, "--out-dir", out2,
+        "--sequence-source", "reference", "--reference-fasta", ref, "--site-mode", "peptide",
+        "--sequence-priority", "reference", "--columns", json.dumps({"protein": "code"}))
+    report = json.loads((out2 / "prep_report.json").read_text())
+    assert "protein_column_switched" not in report           # named in config, kept
+    assert report["columns"]["protein"] == "code"
+
+
 def test_prepare_sampling_is_reproducible(tmp_path):
     seqs = {f"P{i:05d}": "MS" + "A" * 20 for i in range(30)}
     raw = tmp_path / "t.tsv"
