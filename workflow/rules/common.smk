@@ -30,6 +30,11 @@ def needs_reference(dataset):
     return source_cfg(dataset).get("sequence_source") == "reference"
 
 
+def needs_id_map_for_prep(dataset):
+    """True when preparation has to translate the table's ids to the reference's."""
+    return bool(source_cfg(dataset).get("protein_id_map")) and bool(id_map_cfg(dataset))
+
+
 TOOL_CFG = config["tools"]
 MTP = TOOL_CFG["mtprompt"]
 DMV = TOOL_CFG["deepmvp"]

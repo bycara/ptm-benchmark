@@ -173,6 +173,56 @@ results/...`.
 snakemake --profile profiles/truba results/epsd/claspp/predictions.tsv --rerun-triggers mtime
 ```
 
+### Rebuilding PhosPhAt after the sequence fix
+
+Until December 2026 the PhosPhAt arm scored the phosphopeptides themselves
+rather than the proteins they came from: the table has a `sequence` column that
+holds the peptide, preparation preferred a table sequence column over the
+reference proteome, and so `proteins.fasta` held sequences of median length 13.
+That is why PhosPhAt was small (3,253 candidate sites), half positive, and
+every tool came out near chance on it. The TAIR10 proteome was downloaded and
+never used.
+
+The fix is `sequence_priority: reference` plus `columns.sequence: "none"` for
+PhosPhAt in `config/config.yaml`, so sequences come from TAIR10 and nothing
+else. Rebuild that dataset alone, and read the report before spending GPU time:
+
+```bash
+# 1. prepare PhosPhAt again (login node, a few minutes)
+snakemake --profile profiles/truba data/processed/phosphat/proteins.fasta \
+    --rerun-triggers mtime --forcerun data/processed/phosphat/proteins.fasta
+
+# 2. check what it built
+python - <<'PY'
+import json
+r = json.load(open("data/processed/phosphat/prep_report.json"))
+print({k: r[k] for k in ("sequence_source", "sequence_priority", "proteins_selected",
+                         "positive_sites", "labels")})
+print(r["dropped"])
+print(r.get("reference_match"))
+PY
+awk '/^>/{n++; next}{L[n]+=length($0)} END{for(i=1;i<=n;i++) s+=L[i]; print n" proteins, mean length "s/n}' \
+    data/processed/phosphat/proteins.fasta
+
+# 3. re-run the five tools on PhosPhAt only, then the summaries
+snakemake --profile profiles/truba -n --rerun-triggers mtime      # check the job list
+snakemake --profile profiles/truba --rerun-triggers mtime
+```
+
+`--rerun-triggers mtime` is what keeps EPSD and dbPSP out of it: their inputs
+have not changed, while PhosPhAt's `proteins.fasta` is now newer than every
+prediction made from it, so only that arm and the summary tables rebuild.
+
+What the report should say: `sequence_source` `{"reference": ...}`, a mean
+protein length in the hundreds, and a positive rate near the other datasets'
+few per cent rather than 48%. `reference_match` gives, per column of the
+table, the share of its ids the TAIR10 proteome knows; if the column holding
+the AGI codes is not the one preparation picked, it switches to it and records
+that under `protein_column_switched`. A table keyed by UniProt accession
+instead is translated through `data/raw/phosphat/id_map.tsv`
+(`protein_id_map: true`), the same mapping the solvent-accessibility metric
+uses.
+
 ### Keeping Snakemake alive on the login node
 
 TRUBA limits the CPU time of every process on the login node (5 minutes soft,
@@ -231,7 +281,9 @@ the download has no sequences, they are fetched from the UniProt REST API and
 cached in `data/raw/<dataset>/uniprot_cache.fasta`. PhosPhAt gives
 phosphopeptides per AGI code and has no protein sequences, so its FASTA is
 built from the TAIR10 proteome (Ensembl Plants) and each site is found by
-matching its peptide to the protein. Every site is checked against the
+matching its peptide to the protein. Its own `sequence` column holds that
+peptide, not the protein, so it is switched off and
+`sequence_priority: reference` makes the proteome the only source. Every site is checked against the
 sequence; mismatches are dropped and counted. Non-standard residues become
 `X`. Proteins are then sampled (`sampling.max_proteins`, fixed seed).
 

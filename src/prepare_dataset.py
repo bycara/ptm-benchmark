@@ -10,6 +10,10 @@ Outputs, all in --out-dir:
 Sequences come from, in this order: a FASTA shipped inside the download, a
 sequence column in the table, a reference proteome (--reference-fasta), or the
 UniProt REST API. That last step is how datasets without a FASTA get one.
+
+--sequence-priority reference turns the first two around, because a "sequence"
+column is not always a protein: PhosPhAt's holds the phosphopeptide, so taking
+it would score 13-residue peptides instead of the proteins they came from.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ import csv
 import json
 import random
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -38,6 +43,38 @@ csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
 
 UNIPROT_ACC = re.compile(
     r"^([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(-\d+)?$")
+
+
+# A column set to one of these in config.yaml is treated as absent, which is how
+# a "sequence" column that does not hold protein sequences is turned off.
+DISABLED = {"none", "off", "-"}
+
+# Distinct values per column kept to test which one the reference is keyed by.
+ID_SAMPLE = 2000
+
+
+def read_id_map(path: Path) -> dict[str, str]:
+    """Read a two-way id translation from the first two columns of a TSV.
+
+    fetch_id_map.py writes source_id / uniprot / reviewed, so this maps AGI
+    codes to accessions and accessions back to AGI codes. It lets a table keyed
+    one way find its sequence in a proteome keyed the other way.
+    """
+    out: dict[str, str] = {}
+    with open_text(path) as fh:
+        reader = csv.DictReader(fh, delimiter=sniff_delimiter(path))
+        headers = list(reader.fieldnames or [])
+        if len(headers) < 2:
+            raise SystemExit(f"{path}: an id map needs at least two columns, found {headers}")
+        left_col, right_col = headers[0], headers[1]
+        for row in reader:
+            left = (row.get(left_col) or "").strip()
+            right = (row.get(right_col) or "").strip()
+            if not left or not right:
+                continue
+            out.setdefault(left.upper(), right)
+            out.setdefault(right.upper(), left)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -145,6 +182,16 @@ def index_fasta(paths: list[Path]) -> dict[str, str]:
     return seqs
 
 
+def resolve_sequence(seqs: dict[str, str], pid: str, id_map: dict[str, str]) -> str | None:
+    """lookup(), then the same again through the id map."""
+    s = lookup(seqs, pid)
+    if s is None and id_map:
+        other = id_map.get(pid.upper())
+        if other:
+            s = lookup(seqs, other)
+    return s
+
+
 def lookup(seqs: dict[str, str], pid: str) -> str | None:
     if pid in seqs:
         return seqs[pid]
@@ -200,6 +247,12 @@ def main() -> None:
     ap.add_argument("--sequence-source", choices=["auto", "uniprot", "reference", "none"], default="auto",
                     help="Fallback for proteins whose sequence is not in the download")
     ap.add_argument("--reference-fasta", type=Path, default=None)
+    ap.add_argument("--sequence-priority", choices=["download", "reference"], default="download",
+                    help="reference: read sequences from --reference-fasta first and use the "
+                         "download's own only for proteins the reference does not have")
+    ap.add_argument("--protein-id-map", type=Path, default=None,
+                    help="TSV whose first two columns translate the table's protein ids to the "
+                         "reference's (data/raw/<dataset>/id_map.tsv from fetch_id_map.py)")
     ap.add_argument("--uniprot-cache", type=Path, default=None)
     ap.add_argument("--uniprot-batch-size", type=int, default=200)
     ap.add_argument("--uniprot-retries", type=int, default=4)
@@ -212,101 +265,161 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
-    overrides = {k: v for k, v in json.loads(args.columns).items() if v}
+    requested = {k: v for k, v in json.loads(args.columns).items() if v}
+    disabled = {k for k, v in requested.items() if str(v).strip().lower() in DISABLED}
+    overrides = {k: v for k, v in requested.items() if k not in disabled}
+    for kind in ("protein", "peptide"):
+        if kind in disabled:
+            raise SystemExit(f"the {kind} column cannot be disabled")
     residues = set(args.residues.upper())
     args.out_dir.mkdir(parents=True, exist_ok=True)
     report: dict = {"dataset": args.dataset, "raw": str(args.raw), "dropped": Counter()}
 
-    with tempfile.TemporaryDirectory() as tmp:
-        table, shipped_fastas = unpack_input(args.raw, Path(tmp))
+    ref_index = index_fasta([args.reference_fasta]) if args.reference_fasta else {}
+    id_map = read_id_map(args.protein_id_map) if args.protein_id_map else {}
+    report["id_map"] = {"path": str(args.protein_id_map), "ids": len(id_map)} if id_map else None
+
+    tmp = Path(tempfile.mkdtemp(prefix=f"prep_{args.dataset}_"))
+    try:
+        table, shipped_fastas = unpack_input(args.raw, tmp)
         report["table"] = table.name
         report["shipped_fasta"] = [p.name for p in shipped_fastas]
-
         delim = sniff_delimiter(table)
-        sites: dict[str, set[tuple[int, str | None]]] = defaultdict(set)
-        peptides: dict[str, set[str]] = defaultdict(set)
-        table_seqs: dict[str, str] = {}
 
-        with open_text(table) as fh:
-            reader = csv.DictReader(fh, delimiter=delim)
-            headers = [h for h in (reader.fieldnames or [])]
-            c_prot = find_column(headers, "protein", overrides.get("protein"))
-            c_pos = find_column(headers, "position", overrides.get("position"), required=False)
-            c_res = find_column(headers, "residue", overrides.get("residue"), required=False)
-            c_seq = find_column(headers, "sequence", overrides.get("sequence"), required=False)
-            c_pep = None
-            mode = args.site_mode
-            if mode == "auto":
-                mode = "position" if c_pos else "peptide"
-            if mode == "position" and c_pos is None:
-                raise SystemExit("site mode 'position' but no position column was found")
-            if mode == "peptide":
-                c_pos = None
-                c_pep = find_column(headers, "peptide", overrides.get("peptide"))
-            report["columns"] = {"protein": c_prot, "position": c_pos, "residue": c_res,
-                                 "sequence": c_seq, "peptide": c_pep, "delimiter": repr(delim)}
-            print(f"[{args.dataset}] columns: {report['columns']}", file=sys.stderr)
+        def read_table(protein_column: str | None = None) -> dict:
+            """One pass over the site table, everything keyed by protein id."""
+            sites: dict[str, set[tuple[int, str | None]]] = defaultdict(set)
+            peptides: dict[str, set[str]] = defaultdict(set)
+            table_seqs: dict[str, str] = {}
+            id_samples: dict[str, set[str]] = defaultdict(set)
+            dropped: Counter = Counter()
+            with open_text(table) as fh:
+                reader = csv.DictReader(fh, delimiter=delim)
+                headers = [h for h in (reader.fieldnames or [])]
+                c_prot = protein_column or find_column(headers, "protein", overrides.get("protein"))
+                c_pos = find_column(headers, "position", overrides.get("position"), required=False)
+                c_res = find_column(headers, "residue", overrides.get("residue"), required=False)
+                c_seq = (None if "sequence" in disabled
+                         else find_column(headers, "sequence", overrides.get("sequence"), required=False))
+                c_pep = None
+                mode = args.site_mode
+                if mode == "auto":
+                    mode = "position" if c_pos else "peptide"
+                if mode == "position" and c_pos is None:
+                    raise SystemExit("site mode 'position' but no position column was found")
+                if mode == "peptide":
+                    c_pos = None
+                    c_pep = find_column(headers, "peptide", overrides.get("peptide"))
+                columns = {"protein": c_prot, "position": c_pos, "residue": c_res,
+                           "sequence": c_seq, "peptide": c_pep, "delimiter": repr(delim)}
+                print(f"[{args.dataset}] columns: {columns}", file=sys.stderr)
 
-            n_rows = 0
-            for row in reader:
-                n_rows += 1
-                raw_pid = (row.get(c_prot) or "").strip()
-                if not raw_pid:
-                    report["dropped"]["row_without_protein"] += 1
-                    continue
-                pid = re.split(r"[;,\s]", raw_pid)[0]
-                if c_seq and row.get(c_seq):
-                    table_seqs.setdefault(pid, row[c_seq])
-                if c_pos:
-                    m_pos = POSITION.match(str(row.get(c_pos, "")).strip())
-                    if not m_pos:
-                        report["dropped"]["row_bad_position"] += 1
+                n_rows = 0
+                for row in reader:
+                    n_rows += 1
+                    # Which column holds ids that a reference proteome knows is
+                    # worth checking, so keep a sample of every short field.
+                    if ref_index and len(id_samples.get(c_prot, ())) < ID_SAMPLE:
+                        for name, value in row.items():
+                            if name is None or name == c_seq or name == c_pep:
+                                continue
+                            value = (value or "").strip()
+                            if value and len(value) <= 40 and len(id_samples[name]) < ID_SAMPLE:
+                                id_samples[name].add(re.split(r"[;,\s]", value)[0])
+                    raw_pid = (row.get(c_prot) or "").strip()
+                    if not raw_pid:
+                        dropped["row_without_protein"] += 1
                         continue
-                    pos = int(m_pos.group(2))
-                    res = residue_letter(row.get(c_res, "")) if c_res else None
-                    if res is None and m_pos.group(1):
-                        res = residue_letter(m_pos.group(1))
-                    if res is not None and res not in residues:
-                        report["dropped"]["residue_not_scored"] += 1
-                        continue
-                    sites[pid].add((pos, res))
-                else:
-                    pep = (row.get(c_pep) or "").strip()
-                    if pep:
-                        peptides[pid].add(pep)
+                    pid = re.split(r"[;,\s]", raw_pid)[0]
+                    if c_seq and row.get(c_seq):
+                        table_seqs.setdefault(pid, row[c_seq])
+                    if c_pos:
+                        m_pos = POSITION.match(str(row.get(c_pos, "")).strip())
+                        if not m_pos:
+                            dropped["row_bad_position"] += 1
+                            continue
+                        pos = int(m_pos.group(2))
+                        res = residue_letter(row.get(c_res, "")) if c_res else None
+                        if res is None and m_pos.group(1):
+                            res = residue_letter(m_pos.group(1))
+                        if res is not None and res not in residues:
+                            dropped["residue_not_scored"] += 1
+                            continue
+                        sites[pid].add((pos, res))
                     else:
-                        report["dropped"]["row_without_peptide"] += 1
-            report["rows"] = n_rows
+                        pep = (row.get(c_pep) or "").strip()
+                        if pep:
+                            peptides[pid].add(pep)
+                        else:
+                            dropped["row_without_peptide"] += 1
+            return {"sites": sites, "peptides": peptides, "table_seqs": table_seqs,
+                    "columns": columns, "rows": n_rows, "dropped": dropped,
+                    "id_samples": id_samples}
+
+        data = read_table()
+
+        # Is the protein column the one the reference proteome is keyed by? A
+        # table can carry several id columns (PhosPhAt has AGI codes and
+        # accessions), and picking the wrong one loses every sequence.
+        if ref_index:
+            rates = {col: round(sum(bool(resolve_sequence(ref_index, v, id_map)) for v in vals)
+                                / len(vals), 3)
+                     for col, vals in data["id_samples"].items() if vals}
+            report["reference_match"] = dict(sorted(rates.items(), key=lambda kv: -kv[1]))
+            chosen = data["columns"]["protein"]
+            best, best_rate = max(rates.items(), key=lambda kv: kv[1], default=(None, 0.0))
+            if best and best != chosen and rates.get(chosen, 0.0) < 0.1 and best_rate >= 0.5:
+                print(f"[{args.dataset}] protein column {chosen!r} matches "
+                      f"{rates.get(chosen, 0.0):.0%} of the reference proteome and {best!r} "
+                      f"matches {best_rate:.0%}; reading the table again with {best!r}",
+                      file=sys.stderr)
+                report["protein_column_switched"] = {
+                    "from": chosen, "to": best,
+                    "match_rate": {chosen: rates.get(chosen, 0.0), best: best_rate}}
+                data = read_table(best)
+
+        sites = data["sites"]
+        peptides = data["peptides"]
+        table_seqs = data["table_seqs"]
+        report["columns"] = data["columns"]
+        report["rows"] = data["rows"]
+        report["dropped"].update(data["dropped"])
 
         # Read shipped FASTA files before the temporary directory goes away.
         seq_index = index_fasta(shipped_fastas)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
     # ---- sequences -------------------------------------------------------
     proteins = sorted(set(sites) | set(peptides))
     report["proteins_in_table"] = len(proteins)
     seq_index.update({k: v for k, v in table_seqs.items() if k not in seq_index})
-    source_counts = Counter()
-    resolved: dict[str, str] = {}
-    for pid in proteins:
-        s = lookup(seq_index, pid)
-        if s:
-            resolved[pid] = s
-            source_counts["download"] += 1
-
-    missing = [p for p in proteins if p not in resolved]
     fallback = args.sequence_source
     if fallback == "auto":
         fallback = "reference" if args.reference_fasta else "uniprot"
-    if missing and fallback == "reference":
-        if not args.reference_fasta:
-            raise SystemExit("--sequence-source reference needs --reference-fasta")
-        ref = index_fasta([args.reference_fasta])
-        for pid in missing:
-            s = lookup(ref, pid)
+    if fallback == "reference" and not args.reference_fasta:
+        raise SystemExit("--sequence-source reference needs --reference-fasta")
+
+    # The download's own sequences first, unless --sequence-priority says the
+    # reference proteome wins: a table's "sequence" column can hold a peptide
+    # rather than the protein it came from.
+    order = [("download", seq_index), ("reference", ref_index)]
+    if args.sequence_priority == "reference":
+        order.reverse()
+    source_counts = Counter()
+    resolved: dict[str, str] = {}
+    for pid in proteins:
+        for source, index in order:
+            if not index:
+                continue
+            s = resolve_sequence(index, pid, id_map)
             if s:
                 resolved[pid] = s
-                source_counts["reference"] += 1
-    elif missing and fallback == "uniprot":
+                source_counts[source] += 1
+                break
+
+    missing = [p for p in proteins if p not in resolved]
+    if missing and fallback == "uniprot":
         cache = args.uniprot_cache or (args.out_dir / "uniprot_cache.fasta")
         accs = [p for p in missing if UNIPROT_ACC.match(p)]
         report["dropped"]["protein_id_not_uniprot"] += len(missing) - len(accs)
@@ -317,6 +430,7 @@ def main() -> None:
                 resolved[pid] = s
                 source_counts["uniprot"] += 1
     report["sequence_source"] = dict(source_counts)
+    report["sequence_priority"] = args.sequence_priority
     report["dropped"]["protein_without_sequence"] += len([p for p in proteins if p not in resolved])
 
     # ---- validate sites ----------------------------------------------------
