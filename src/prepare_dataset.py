@@ -53,6 +53,13 @@ DISABLED = {"none", "off", "-"}
 ID_SAMPLE = 2000
 
 
+def id_like(value: str) -> bool:
+    """Could this be a protein id? Ensembl headers carry words from the protein
+    description, so a column of small integers matches a proteome by accident."""
+    return len(value) >= 4 and any(c.isalpha() for c in value) \
+        and not value.replace(".", "").isdigit()
+
+
 def read_id_map(path: Path) -> dict[str, str]:
     """Read a two-way id translation from the first two columns of a TSV.
 
@@ -362,12 +369,18 @@ def main() -> None:
         # table can carry several id columns (PhosPhAt has AGI codes and
         # accessions), and picking the wrong one loses every sequence.
         if ref_index:
-            rates = {col: round(sum(bool(resolve_sequence(ref_index, v, id_map)) for v in vals)
-                                / len(vals), 3)
-                     for col, vals in data["id_samples"].items() if vals}
+            rates = {}
+            for col, vals in data["id_samples"].items():
+                ids = [v for v in vals if id_like(v)]
+                if not ids or len(ids) < 0.6 * len(vals):
+                    continue       # a column of numbers, codes or free text
+                rates[col] = round(
+                    sum(bool(resolve_sequence(ref_index, v, id_map)) for v in ids) / len(ids), 3)
             report["reference_match"] = dict(sorted(rates.items(), key=lambda kv: -kv[1]))
             chosen = data["columns"]["protein"]
             best, best_rate = max(rates.items(), key=lambda kv: kv[1], default=(None, 0.0))
+            if overrides.get("protein"):
+                best = None        # the column was named in config; do not second-guess it
             if best and best != chosen and rates.get(chosen, 0.0) < 0.1 and best_rate >= 0.5:
                 print(f"[{args.dataset}] protein column {chosen!r} matches "
                       f"{rates.get(chosen, 0.0):.0%} of the reference proteome and {best!r} "

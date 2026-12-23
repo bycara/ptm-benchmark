@@ -216,9 +216,12 @@ prediction made from it, so only that arm and the summary tables rebuild.
 What the report should say: `sequence_source` `{"reference": ...}`, a mean
 protein length in the hundreds, and a positive rate near the other datasets'
 few per cent rather than 48%. `reference_match` gives, per column of the
-table, the share of its ids the TAIR10 proteome knows; if the column holding
-the AGI codes is not the one preparation picked, it switches to it and records
-that under `protein_column_switched`. A table keyed by UniProt accession
+table, the share of its ids the TAIR10 proteome knows, skipping columns that do
+not look like ids at all; if the column holding the AGI codes is not the one
+preparation picked, and config.yaml does not name one, it switches to it and
+records that under `protein_column_switched`. PhosPhAt's own report settled
+this: `code` 0.996 against `uniprot` 0.659, which is why
+`columns.protein` is `code` and a third of the proteins are no longer dropped. A table keyed by UniProt accession
 instead is translated through `data/raw/phosphat/id_map.tsv`
 (`protein_id_map: true`), the same mapping the solvent-accessibility metric
 uses.
