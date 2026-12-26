@@ -277,6 +277,7 @@ rule structure_metrics:
     output:
         tsv=f"{OUT}/{{dataset}}/{{tool}}/structure_metrics.tsv",
         json=f"{OUT}/{{dataset}}/{{tool}}/structure_metrics.json",
+        per_protein=f"{OUT}/{{dataset}}/{{tool}}/structure_per_protein.tsv",
     params:
         threshold=config["evaluation"]["threshold"],
     log:
@@ -287,7 +288,7 @@ rule structure_metrics:
         "python {SRC}/structure_metrics.py --rsa {input.rsa} --labels {input.labels}"
         " --predictions {input.preds} --tool {wildcards.tool} --dataset {wildcards.dataset}"
         " --threshold {params.threshold} --out-tsv {output.tsv} --out-json {output.json}"
-        " 2> {log}"
+        " --out-per-protein {output.per_protein} 2> {log}"
 
 
 rule structure_summary:
@@ -520,39 +521,30 @@ rule robustness_summary:
 STATS = config.get("statistics", {})
 
 
-rule statistical_tests:
+rule statistics_summary:
+    """Two-stage plan: Friedman, then Wilcoxon where Friedman is significant.
+
+    One job for all datasets, because the Holm-Bonferroni correction of the
+    Friedman tests runs over every dataset and metric together.
+    """
     input:
-        labels=f"{PROC}/{{dataset}}/labels.tsv",
-        preds=expand(f"{OUT}/{{{{dataset}}}}/{{tool}}/predictions.tsv", tool=TOOLS),
-        per_protein=expand(f"{OUT}/{{{{dataset}}}}/{{tool}}/metrics_per_protein.tsv",
-                           tool=TOOLS),
+        per_protein=expand(f"{OUT}/{{dataset}}/{{tool}}/metrics_per_protein.tsv",
+                           dataset=DATASETS, tool=TOOLS),
+        structure=expand(f"{OUT}/{{dataset}}/{{tool}}/structure_per_protein.tsv",
+                         dataset=DATASETS, tool=TOOLS) if STRUCT.get("enable", True) else [],
+        timing=f"{OUT}/timing_summary.tsv" if TIMING.get("enable", True) else [],
     output:
-        tsv=f"{OUT}/{{dataset}}/statistics.tsv",
-        json=f"{OUT}/{{dataset}}/statistics.json",
+        tsv=f"{OUT}/statistics_summary.tsv",
+        json=f"{OUT}/statistics_summary.json",
     params:
-        preds=lambda w: " ".join(
-            f"{tool}={OUT}/{w.dataset}/{tool}/predictions.tsv" for tool in TOOLS),
-        per_protein=lambda w: " ".join(
-            f"{tool}={OUT}/{w.dataset}/{tool}/metrics_per_protein.tsv" for tool in TOOLS),
-        threshold=config["evaluation"]["threshold"],
-        bootstrap=STATS.get("bootstrap", 2000),
-        seed=STATS.get("seed", 42),
+        structure=lambda w, input: f"--structure {input.structure}" if input.structure else "",
+        timing=lambda w, input: f"--timing {input.timing}" if input.timing else "",
+        alpha=STATS.get("alpha", 0.05),
     log:
-        "logs/statistical_tests/{dataset}.log",
+        "logs/statistics_summary.log",
     conda:
         "../envs/stats.yaml"
     shell:
-        "python {SRC}/statistical_tests.py --labels {input.labels}"
-        " --predictions {params.preds} --per-protein {params.per_protein}"
-        " --dataset {wildcards.dataset} --threshold {params.threshold}"
-        " --bootstrap {params.bootstrap} --seed {params.seed}"
+        "python {SRC}/statistical_tests.py --per-protein {input.per_protein}"
+        " {params.structure} {params.timing} --alpha {params.alpha}"
         " --out-tsv {output.tsv} --out-json {output.json} 2> {log}"
-
-
-rule statistics_summary:
-    input:
-        expand(f"{OUT}/{{dataset}}/statistics.tsv", dataset=DATASETS),
-    output:
-        f"{OUT}/statistics_summary.tsv",
-    run:
-        concat_tsv(input, output[0])

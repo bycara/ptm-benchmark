@@ -151,7 +151,7 @@ snakemake --profile profiles/truba results/statistics_summary.tsv
 ```
 
 `structure_summary.tsv` downloads from AlphaFold and `statistics_summary.tsv`
-only reads the finished predictions, so both run on the login node; timing and
+only reads finished results, so both run on the login node; timing and
 robustness submit short GPU jobs.
 
 ### Adding a tool to results you already have
@@ -246,9 +246,9 @@ bash src/truba_snakemake.sh
 ```
 
 Because it waits for an empty queue, other Slurm jobs of yours delay a
-restart. The heavy login-node steps are cheap or resumable (the bootstrap in
-`statistical_tests.py` runs in seconds; `structure_rsa` caches each protein
-and is retried), so each fits in its own CPU budget. The controller is not
+restart. The heavy login-node steps are cheap or resumable (`structure_rsa`
+caches each protein and is retried), so each fits in its own CPU budget. The
+controller is not
 run as a Slurm job, because the AlphaFold and UniProt downloads need the
 login node's internet access and TRUBA's CPU partitions expect whole-node
 sized jobs.
@@ -272,9 +272,10 @@ tool logs to `logs/`.
 | `results/<dataset>/structure/rsa.tsv` | solvent accessibility of every S/T/Y with a structure |
 | `results/<dataset>/<tool>/structure_metrics.tsv` | how many predicted sites are on the surface |
 | `results/robustness/<tool>/robustness.tsv` | behaviour on each malformed input, with its tier |
-| `results/<dataset>/statistics.tsv` | Friedman, Wilcoxon and McNemar results for every pair of tools |
+| `results/<dataset>/<tool>/structure_per_protein.tsv` | exposed share of the predicted sites per protein, for the statistical tests |
+| `results/statistics_summary.tsv`, `.json` | Friedman and Wilcoxon results for every dataset and metric |
 | `results/summary.tsv` | all tools, datasets and residues in one table |
-| `results/metrics_per_protein.tsv`, `results/timing_summary.tsv`, `results/structure_summary.tsv`, `results/robustness_summary.tsv`, `results/statistics_summary.tsv` | the same, collected across tools and datasets |
+| `results/metrics_per_protein.tsv`, `results/timing_summary.tsv`, `results/structure_summary.tsv`, `results/robustness_summary.tsv` | the same, collected across tools and datasets |
 
 ## How each piece works
 
@@ -476,26 +477,51 @@ rows that came out and whether the tool said anything, and all of that
 evidence is kept in the table, so read `robustness.tsv` and correct the tier
 by hand where the automatic call is wrong.
 
-**Statistical tests.** With five tools these can now be run here.
-`statistical_tests` works per dataset, on the sites every tool scored, so the
-samples are paired:
+**Statistical tests.** `statistics_summary` runs the two-stage plan of the
+report over all datasets at once:
 
-- Friedman over all five tools on a per-protein metric (MCC by default,
-  `--metric`), using the proteins all of them scored. It answers whether the
-  tools differ at all.
-- Wilcoxon signed-rank on the same per-protein metric for each pair, as the
-  post-hoc test.
-- Exact McNemar on the site-level calls at `evaluation.threshold`: of the
-  sites where exactly one of the two tools is right, how lopsided is the
-  split?
-- The difference in AUROC for each pair, with a 95% interval from a bootstrap
-  that resamples whole proteins (`statistics.bootstrap`), because sites in one
-  protein are not independent.
+1. **Friedman**, one test per dataset and metric over all tools. The metrics
+   are sensitivity, specificity, precision, accuracy, F1, MCC, AUROC and
+   solvent accessibility, which on three datasets makes 24 tests. The samples
+   are proteins.
+2. **Wilcoxon signed-rank** for every pair of tools on the same proteins, only
+   where the Friedman test is significant.
 
-p values are corrected across the pairs with Benjamini-Hochberg and reported
-in the `*_p_bh` columns. `results/metrics_per_protein.tsv` is still written in
-the shape the other team members' tools need, so their results can be folded
-into the same tests later.
+p values are corrected with Holm-Bonferroni: the Friedman tests together, and
+the pairs of one dataset and metric together (10 for five tools, 15 for six).
+A test counts as significant when `p_holm` is below `statistics.alpha`.
+
+How to read `statistics_summary.tsv`:
+
+- `n` is the number of proteins the test used. A protein is left out of a
+  metric when it is undefined for any tool: precision and MCC when a tool
+  predicts no site in that protein, and solvent accessibility also when the
+  protein has no structure. F1 is 0, not undefined, when a tool finds no true
+  site, so those proteins stay in.
+- Solvent accessibility is the share of a protein's predicted sites with an
+  RSA at or above `structure.rsa_threshold`.
+- `rank_biserial` gives the direction and size of a pairwise difference: 1
+  means `tool_a` is higher in every protein, -1 that `tool_b` is. With a
+  thousand proteins a very small difference can be significant, so read it
+  next to the p value. A p of 0.0 is one too small to store; write it as
+  p < 1e-300.
+- The `ALL` / `wall_clock_s` rows test the median batch time, with the
+  datasets as samples, separately from the 24 quality tests. Three datasets
+  are enough for a Friedman test, but a Wilcoxon test on three pairs cannot go
+  below p = 0.25, so it cannot tell which pairs differ. Throughput is not
+  tested because it is the inverse of the time.
+
+`statistics_summary.json` holds the same results with the mean rank of every
+tool (rank 1 is the lowest value).
+
+If you ran an earlier version, `results/<dataset>/statistics.{tsv,json}` are
+left over from the old McNemar and bootstrap tests and can be deleted. To
+replace the results without re-running anything on the GPU:
+
+```bash
+snakemake --profile profiles/truba --rerun-triggers mtime \
+    --forcerun structure_metrics statistics_summary -- results/statistics_summary.tsv
+```
 
 ## Changing the code after a run
 
@@ -520,9 +546,8 @@ are large and every one of them is regenerable from the workflow.
 `.gitignore` allowlists only the small final outputs: `results/summary.tsv`,
 `results/metrics_per_protein.tsv`, `results/timing_summary.tsv`,
 `results/structure_summary.tsv`, `results/robustness_summary.tsv`,
-`results/statistics_summary.tsv` and the per-dataset `statistics.{tsv,json}`, the
-per-dataset `metrics.{json,tsv}`, `metrics_per_protein.tsv`,
-`structure_metrics.{json,tsv}`, `timing_runs.tsv`, `timing_summary.tsv`,
+`results/statistics_summary.{tsv,json}`, the per-dataset `metrics.{json,tsv}`, `metrics_per_protein.tsv`,
+`structure_metrics.{json,tsv}`, `structure_per_protein.tsv`, `timing_runs.tsv`, `timing_summary.tsv`,
 `robustness.tsv`, `rsa_report.json`, `cases.json`, the `*.time.txt` profiles,
 `run.meta`, and `data/processed/*/prep_report.json`.
 
