@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
-"""Compare the tools on one dataset, following the statistical analysis plan.
+"""Do the tools differ, and which pairs? The two-stage plan of the report.
 
-Three tests, all on the same sites so that the samples are paired:
+Stage 1  One Friedman test per dataset and quality metric, over all tools at
+         once. The blocks are proteins, and only proteins on which the metric
+         is defined for every tool are used. Eight metrics on three datasets
+         give the 24 planned tests, which are Holm-Bonferroni corrected
+         together.
+Stage 2  Only where stage 1 is significant after correction: a Wilcoxon
+         signed-rank test for every pair of tools, on the same proteins. The
+         pairs of one dataset and metric (10 for five tools, 15 for six) are
+         Holm-Bonferroni corrected together.
 
-  Friedman       over all tools at once, on a per-protein metric (MCC by
-                 default), using only proteins every tool scored. Needs three
-                 or more tools; it answers "do the tools differ at all".
-  Wilcoxon       signed-rank on the same per-protein metric for each pair of
-                 tools, as the post-hoc test. p values are corrected across
-                 pairs with Benjamini-Hochberg.
-  McNemar        exact, on the site-level calls at the decision threshold: of
-                 the sites where exactly one tool is right, how lopsided is
-                 the split? Also corrected with Benjamini-Hochberg.
+The eight metrics are sensitivity, specificity, precision, accuracy, F1, MCC,
+AUROC and solvent accessibility (the share of a protein's predicted sites that
+are solvent exposed).
 
-For each pair it also reports the difference in AUROC with a 95% interval from
-a bootstrap that resamples whole proteins, because sites within a protein are
-not independent.
+Computational cost is tested on the batch level, with the median wall-clock
+time of each tool on each dataset, so the blocks are the datasets. It is not
+one of the 24 quality tests and is not corrected with them. Throughput gets no
+test of its own because it is the inverse of wall-clock time.
 """
 
 from __future__ import annotations
@@ -23,202 +26,158 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.stats import friedmanchisquare, wilcoxon
-from sklearn.metrics import roc_auc_score
+from scipy.stats import friedmanchisquare, rankdata, wilcoxon
+
+PREDICTIVE = ["sensitivity", "specificity", "precision", "accuracy", "f1", "mcc", "auroc"]
+SOLVENT = "solvent_accessibility"
+WALL_CLOCK = "wall_clock_s"
+ALL_DATASETS = "ALL"
+
+COLUMNS = ["dataset", "metric", "test", "tool_a", "tool_b", "n", "statistic", "p",
+           "p_holm", "significant", "median_a", "median_b", "rank_biserial"]
 
 
-def benjamini_hochberg(pvalues: list) -> list:
-    """BH-adjusted p values, keeping the input order. None passes through."""
-    idx = [i for i, p in enumerate(pvalues) if p is not None and not np.isnan(p)]
-    if not idx:
-        return [None] * len(pvalues)
-    ordered = sorted(idx, key=lambda i: pvalues[i])
-    m = len(ordered)
-    out = [None] * len(pvalues)
-    prev = 1.0
-    for rank, i in enumerate(reversed(ordered), start=1):
-        adjusted = min(prev, pvalues[i] * m / (m - rank + 1))
-        out[i] = float(min(1.0, adjusted))
-        prev = out[i]
-    return out
+def holm(pvalues: list[float]) -> list[float]:
+    """Holm-Bonferroni adjusted p values, keeping the input order."""
+    m = len(pvalues)
+    adjusted = [1.0] * m
+    running = 0.0
+    for rank, i in enumerate(sorted(range(m), key=lambda i: pvalues[i])):
+        running = max(running, (m - rank) * pvalues[i])
+        adjusted[i] = min(1.0, running)
+    return adjusted
 
 
-def mcnemar_exact(correct_a: np.ndarray, correct_b: np.ndarray) -> dict:
-    """Exact McNemar on the sites where exactly one of the two is right."""
-    from scipy.stats import binomtest
-    b = int(np.sum(correct_a & ~correct_b))   # only A right
-    c = int(np.sum(~correct_a & correct_b))   # only B right
-    n = b + c
-    p = float(binomtest(b, n, 0.5).pvalue) if n else None
-    return {"mcnemar_only_a_correct": b, "mcnemar_only_b_correct": c,
-            "mcnemar_discordant": n, "mcnemar_p": p}
+def friedman(table: pd.DataFrame) -> tuple[float, float]:
+    """Statistic and p value over the columns; identical columns give p = 1."""
+    if (table.nunique(axis=1) == 1).all():
+        return 0.0, 1.0
+    stat, p = friedmanchisquare(*[table[c] for c in table.columns])
+    return float(stat), float(p)
 
 
-class WeightedAuroc:
-    """AUROC of one score vector under per-site weights, in O(n) per call.
+def signed_rank(a: np.ndarray, b: np.ndarray) -> tuple[float, float, float]:
+    """Wilcoxon statistic, p value and matched-pairs rank-biserial correlation.
 
-    A protein-level bootstrap repeats whole proteins, which is the same as
-    giving every site the number of times its protein was drawn as a weight.
-    AUROC with weights is the weighted share of (positive, negative) pairs the
-    score orders correctly, ties counting one half, exactly what
-    roc_auc_score returns on the resampled rows. The scores are ranked once,
-    so each resample costs a couple of bincounts instead of a sort, which
-    keeps the 2000 resamples of a 100,000-site dataset to seconds rather than
-    the many minutes a login node's CPU limit does not allow.
+    The correlation runs from -1 (b higher in every pair) to 1 (a higher in
+    every pair). Pairs with no difference are dropped, as in the test.
     """
-
-    def __init__(self, y: np.ndarray, scores: np.ndarray):
-        self.y = y.astype(bool)
-        self.values, self.rank = np.unique(scores, return_inverse=True)
-
-    def __call__(self, w: np.ndarray) -> float:
-        k = len(self.values)
-        neg = np.bincount(self.rank, weights=np.where(self.y, 0.0, w), minlength=k)
-        pos = np.bincount(self.rank, weights=np.where(self.y, w, 0.0), minlength=k)
-        below = np.cumsum(neg) - neg
-        total_pos, total_neg = pos.sum(), neg.sum()
-        return float(np.sum(pos * (below + 0.5 * neg)) / (total_pos * total_neg))
+    # rounded so that equal differences tie despite floating-point noise
+    diff = np.round(a - b, 12)
+    diff = diff[diff != 0]
+    if not len(diff):
+        return 0.0, 1.0, 0.0
+    stat, p = wilcoxon(diff)
+    ranks = rankdata(np.abs(diff))
+    effect = (ranks[diff > 0].sum() - ranks[diff < 0].sum()) / ranks.sum()
+    return float(stat), float(p), float(effect)
 
 
-def auroc_difference(y: np.ndarray, sa: np.ndarray, sb: np.ndarray,
-                     proteins: np.ndarray, resamples: int, rng) -> dict:
-    """AUROC(a) - AUROC(b), with a protein-level bootstrap interval."""
-    if len(np.unique(y)) < 2:
-        return {"auroc_a": None, "auroc_b": None, "auroc_difference": None,
-                "auroc_difference_ci_low": None, "auroc_difference_ci_high": None,
-                "auroc_difference_p": None}
-    auc_a, auc_b = roc_auc_score(y, sa), roc_auc_score(y, sb)
-    # same protein order as a sorted groupby, so the draws match earlier runs
-    names, site_protein = np.unique(proteins, return_inverse=True)
-    weighted_a, weighted_b = WeightedAuroc(y, sa), WeightedAuroc(y, sb)
-    is_pos = y.astype(bool)
-    diffs = []
-    for _ in range(resamples):
-        picked = rng.integers(0, len(names), len(names))
-        w = np.bincount(picked, minlength=len(names))[site_protein].astype(float)
-        if not (w[is_pos].sum() > 0 and w[~is_pos].sum() > 0):
+def compare(tables: dict, alpha: float) -> tuple[list[dict], list[dict]]:
+    """Both stages for one family of (dataset, metric) -> blocks x tools tables."""
+    tested, skipped = [], []
+    for (dataset, metric), table in tables.items():
+        blocks = table.dropna()
+        if blocks.shape[1] < 3 or len(blocks) < 3:
+            skipped.append({"dataset": dataset, "metric": metric,
+                            "tools": blocks.shape[1], "n": len(blocks)})
             continue
-        diffs.append(weighted_a(w) - weighted_b(w))
-    if not diffs:
-        return {"auroc_a": float(auc_a), "auroc_b": float(auc_b),
-                "auroc_difference": float(auc_a - auc_b),
-                "auroc_difference_ci_low": None, "auroc_difference_ci_high": None,
-                "auroc_difference_p": None}
-    diffs = np.asarray(diffs)
-    # two-sided bootstrap p value: how often the resampled difference changes
-    # sign relative to the observed one
-    share = float(np.mean(diffs <= 0) if auc_a - auc_b > 0 else np.mean(diffs >= 0))
-    return {"auroc_a": float(auc_a), "auroc_b": float(auc_b),
-            "auroc_difference": float(auc_a - auc_b),
-            "auroc_difference_ci_low": float(np.percentile(diffs, 2.5)),
-            "auroc_difference_ci_high": float(np.percentile(diffs, 97.5)),
-            "auroc_difference_p": float(min(1.0, 2 * share))}
+        stat, p = friedman(blocks)
+        tested.append((dataset, metric, blocks, stat, p))
+
+    rows = []
+    for (dataset, metric, blocks, stat, p), p_holm in zip(tested, holm([t[4] for t in tested])):
+        shared = {"dataset": dataset, "metric": metric, "n": len(blocks)}
+        rows.append({**shared, "test": "friedman", "tool_a": "+".join(blocks.columns),
+                     "statistic": stat, "p": p, "p_holm": p_holm,
+                     "significant": p_holm < alpha})
+        if p_holm >= alpha:
+            continue
+        pairs = []
+        for a, b in itertools.combinations(blocks.columns, 2):
+            stat_ab, p_ab, effect = signed_rank(blocks[a].to_numpy(float),
+                                                blocks[b].to_numpy(float))
+            pairs.append({**shared, "test": "wilcoxon", "tool_a": a, "tool_b": b,
+                          "statistic": stat_ab, "p": p_ab, "rank_biserial": effect,
+                          "median_a": float(blocks[a].median()),
+                          "median_b": float(blocks[b].median())})
+        for row, adjusted in zip(pairs, holm([r["p"] for r in pairs])):
+            row["p_holm"] = adjusted
+            row["significant"] = adjusted < alpha
+        rows.extend(pairs)
+    return rows, skipped
+
+
+def pivot(df: pd.DataFrame, index: str, metric: str) -> pd.DataFrame:
+    """One row per block, one column per tool, tools in order of appearance."""
+    return df.pivot(index=index, columns="tool", values=metric)[list(df["tool"].unique())]
+
+
+def quality_tables(per_protein: pd.DataFrame, structure: pd.DataFrame | None) -> dict:
+    per_protein = per_protein.copy()
+    # evaluate.py leaves F1 empty for a protein with no true positive, but there
+    # it is 0, not undefined. Dropping those proteins would keep only the ones
+    # on which every tool found a site.
+    per_protein["f1"] = (2 * per_protein["TP"]
+                         / (2 * per_protein["TP"] + per_protein["FP"] + per_protein["FN"]))
+    tables = {}
+    for dataset, sub in per_protein.groupby("dataset", sort=False):
+        for metric in PREDICTIVE:
+            tables[dataset, metric] = pivot(sub, "protein", metric)
+        if structure is not None:
+            sub = structure[structure["dataset"] == dataset]
+            if len(sub):
+                tables[dataset, SOLVENT] = pivot(sub, "protein", "predicted_site_frac_exposed")
+    return tables
+
+
+def read_tables(paths: list[str]) -> pd.DataFrame:
+    return pd.concat([pd.read_csv(p, sep="\t", dtype={"protein": str}) for p in paths],
+                     ignore_index=True)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--labels", required=True)
-    ap.add_argument("--predictions", nargs="+", required=True,
-                    help="tool=path/to/predictions.tsv, one per tool")
-    ap.add_argument("--per-protein", nargs="+", default=[],
-                    help="tool=path/to/metrics_per_protein.tsv, one per tool")
-    ap.add_argument("--dataset", required=True)
-    ap.add_argument("--metric", default="mcc", help="per-protein metric for Friedman/Wilcoxon")
-    ap.add_argument("--threshold", type=float, default=0.5)
-    ap.add_argument("--bootstrap", type=int, default=2000)
-    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--per-protein", nargs="+", required=True,
+                    help="metrics_per_protein.tsv files, of any tools and datasets")
+    ap.add_argument("--structure", nargs="*", default=[],
+                    help="structure_per_protein.tsv files, for solvent accessibility")
+    ap.add_argument("--timing", nargs="*", default=[],
+                    help="timing_summary.tsv files, for the test on wall-clock time")
+    ap.add_argument("--alpha", type=float, default=0.05)
     ap.add_argument("--out-tsv", required=True)
     ap.add_argument("--out-json", required=True)
     args = ap.parse_args()
 
-    rng = np.random.default_rng(args.seed)
-    labels = pd.read_csv(args.labels, sep="\t", dtype={"protein": str})
+    tables = quality_tables(read_tables(args.per_protein),
+                            read_tables(args.structure) if args.structure else None)
+    rows, skipped = compare(tables, args.alpha)
+    if args.timing:
+        cost = {(ALL_DATASETS, WALL_CLOCK):
+                pivot(read_tables(args.timing), "dataset", "median_wall_clock_s")}
+        cost_rows, cost_skipped = compare(cost, args.alpha)
+        tables.update(cost)
+        rows += cost_rows
+        skipped += cost_skipped
 
-    scores = {}
-    for item in args.predictions:
-        tool, _, path = item.partition("=")
-        df = pd.read_csv(path, sep="\t", dtype={"protein": str})
-        df = df.drop_duplicates(["protein", "position"])[["protein", "position", "score"]]
-        scores[tool] = df.rename(columns={"score": tool})
-    tools = list(scores)
-
-    # Sites every tool scored, so that every test is paired.
-    merged = labels[["protein", "position", "residue", "label"]]
-    for tool, df in scores.items():
-        merged = merged.merge(df, on=["protein", "position"], how="inner")
-    merged = merged.dropna(subset=tools)
-
-    per_protein = {}
-    for item in args.per_protein:
-        tool, _, path = item.partition("=")
-        df = pd.read_csv(path, sep="\t", dtype={"protein": str})
-        if args.metric in df.columns:
-            per_protein[tool] = df.set_index("protein")[args.metric]
-
-    report = {"dataset": args.dataset, "tools": tools, "metric": args.metric,
-              "shared_sites": int(len(merged)), "threshold": args.threshold}
-    rows = []
-
-    # Friedman over all tools, on the proteins all of them scored.
-    if len(per_protein) >= 3:
-        shared = set.intersection(*[set(s.dropna().index) for s in per_protein.values()])
-        shared = sorted(shared)
-        report["friedman_proteins"] = len(shared)
-        if len(shared) >= 3:
-            samples = [per_protein[t].loc[shared].to_numpy(float) for t in per_protein]
-            stat, p = friedmanchisquare(*samples)
-            rows.append({"dataset": args.dataset, "test": "friedman",
-                         "tool_a": "+".join(per_protein), "tool_b": "",
-                         "n": len(shared), "statistic": float(stat), "p": float(p)})
-            report["friedman"] = {"statistic": float(stat), "p": float(p),
-                                  "proteins": len(shared)}
-
-    pair_rows = []
-    for a, b in itertools.combinations(tools, 2):
-        y = merged["label"].to_numpy(int)
-        sa = merged[a].to_numpy(float)
-        sb = merged[b].to_numpy(float)
-        correct_a = (sa >= args.threshold).astype(int) == y
-        correct_b = (sb >= args.threshold).astype(int) == y
-        row = {"dataset": args.dataset, "test": "pair", "tool_a": a, "tool_b": b,
-               "n_sites": int(len(merged))}
-        row.update(mcnemar_exact(correct_a, correct_b))
-        row.update(auroc_difference(y, sa, sb, merged["protein"].to_numpy(),
-                                    args.bootstrap, rng))
-        if a in per_protein and b in per_protein:
-            shared = sorted(set(per_protein[a].dropna().index) &
-                            set(per_protein[b].dropna().index))
-            va = per_protein[a].loc[shared].to_numpy(float)
-            vb = per_protein[b].loc[shared].to_numpy(float)
-            row["wilcoxon_proteins"] = len(shared)
-            row[f"median_{args.metric}_a"] = float(np.median(va)) if len(va) else None
-            row[f"median_{args.metric}_b"] = float(np.median(vb)) if len(vb) else None
-            if len(shared) >= 3 and np.any(va != vb):
-                stat, p = wilcoxon(va, vb)
-                row["wilcoxon_statistic"] = float(stat)
-                row["wilcoxon_p"] = float(p)
-            else:
-                row["wilcoxon_statistic"] = None
-                row["wilcoxon_p"] = None
-        pair_rows.append(row)
-
-    for key in ("mcnemar_p", "wilcoxon_p"):
-        adjusted = benjamini_hochberg([r.get(key) for r in pair_rows])
-        for r, value in zip(pair_rows, adjusted):
-            r[key + "_bh"] = value
-
-    rows.extend(pair_rows)
-    table = pd.DataFrame(rows)
-    table.to_csv(args.out_tsv, sep="\t", index=False)
-    report["pairs"] = pair_rows
-    Path(args.out_json).write_text(json.dumps(report, indent=2, default=str) + "\n")
-    print(f"{len(pair_rows)} tool pairs compared on {len(merged)} shared sites",
-          file=__import__("sys").stderr)
+    pd.DataFrame(rows, columns=COLUMNS).to_csv(args.out_tsv, sep="\t", index=False)
+    # rank 1 is the lowest value of the metric
+    ranks = [{"dataset": d, "metric": m,
+              "mean_ranks": t.dropna().rank(axis=1).mean().round(4).to_dict()}
+             for (d, m), t in tables.items() if len(t.dropna())]
+    report = {"alpha": args.alpha, "correction": "holm-bonferroni",
+              "friedman_tests": sum(r["test"] == "friedman" for r in rows),
+              "wilcoxon_tests": sum(r["test"] == "wilcoxon" for r in rows),
+              "skipped": skipped, "ranks": ranks, "results": rows}
+    Path(args.out_json).write_text(json.dumps(report, indent=2) + "\n")
+    print(f"{report['friedman_tests']} Friedman and {report['wilcoxon_tests']} Wilcoxon tests, "
+          f"{len(skipped)} combinations skipped", file=sys.stderr)
 
 
 if __name__ == "__main__":

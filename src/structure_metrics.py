@@ -5,6 +5,9 @@ Joins a tool's predictions with the per-residue RSA table and reports, for the
 sites that have a structure: how many predicted positives sit on the surface,
 how that compares with the experimentally known sites, and how many predictions
 are buried and so unlikely to be phosphorylated in practice.
+
+With --out-per-protein it also writes the exposed share of the predicted sites
+of each protein, the paired samples for the statistical tests.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ def main() -> None:
     ap.add_argument("--tool", required=True)
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--threshold", type=float, default=0.5)
+    ap.add_argument("--out-per-protein", default=None)
     ap.add_argument("--out-tsv", required=True)
     ap.add_argument("--out-json", required=True)
     args = ap.parse_args()
@@ -72,6 +76,19 @@ def main() -> None:
 
     pd.DataFrame([row]).to_csv(args.out_tsv, sep="\t", index=False)
     Path(args.out_json).write_text(json.dumps(row, indent=2) + "\n")
+
+    if args.out_per_protein:
+        # a protein with a structure but no predicted site keeps an empty share
+        per_protein = (scored.assign(predicted=scored["score"] >= args.threshold)
+                       .assign(hit=lambda d: d["predicted"] & (d["exposed"] == 1))
+                       .groupby("protein")[["predicted", "hit"]].sum())
+        pp = pd.DataFrame({
+            "tool": args.tool, "dataset": args.dataset, "protein": per_protein.index,
+            "predicted_site_n": per_protein["predicted"].to_numpy(),
+            "predicted_site_exposed": per_protein["hit"].to_numpy(),
+            "predicted_site_frac_exposed": (per_protein["hit"]
+                                            / per_protein["predicted"]).to_numpy()})
+        pp.to_csv(args.out_per_protein, sep="\t", index=False)
 
 
 if __name__ == "__main__":

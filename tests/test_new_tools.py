@@ -20,7 +20,7 @@ sys.path.insert(0, str(SRC))
 from deepphos_input import CENTER, KNOWN, WINDOW, window_for  # noqa: E402
 from normalize_musitedeep import protein_id  # noqa: E402
 from run_deepphos import sites_for  # noqa: E402
-from statistical_tests import benjamini_hochberg, mcnemar_exact  # noqa: E402
+from statistical_tests import holm, signed_rank  # noqa: E402
 
 
 def run(script, *args, check=True):
@@ -198,106 +198,117 @@ def test_musitedeep_patch_needs_the_right_repo(tmp_path):
 # Statistical tests
 # --------------------------------------------------------------------------
 
-def test_benjamini_hochberg_keeps_order_and_is_monotone():
-    adjusted = benjamini_hochberg([0.01, 0.04, 0.03, None])
-    assert adjusted[3] is None
-    assert adjusted[0] == pytest.approx(0.03)
-    assert adjusted[1] == pytest.approx(0.04)
-    assert adjusted[2] == pytest.approx(0.04)
-    assert all(0 <= p <= 1 for p in adjusted[:3])
+METRICS = ["sensitivity", "specificity", "precision", "accuracy", "mcc", "auroc"]
+TOOL_LEVELS = {"a": 0.9, "b": 0.6, "c": 0.3}
 
 
-def test_mcnemar_counts_only_discordant_sites():
-    import numpy as np
-    a = np.array([True, True, False, False, True])
-    b = np.array([True, False, True, False, False])
-    res = mcnemar_exact(a, b)
-    assert res["mcnemar_only_a_correct"] == 2
-    assert res["mcnemar_only_b_correct"] == 1
-    assert res["mcnemar_discordant"] == 3
-    assert 0 < res["mcnemar_p"] <= 1
-
-
-def test_mcnemar_without_disagreement_has_no_p_value():
-    import numpy as np
-    same = np.array([True, False, True])
-    assert mcnemar_exact(same, same)["mcnemar_p"] is None
-
-
-def write_predictions(path, rows):
+def write_per_protein(path, dataset, levels, n=20, missing=()):
+    """One row per tool and protein; a tool's metrics sit near its level."""
     with open(path, "w") as fh:
-        fh.write("protein\tposition\tresidue\tscore\n")
-        for protein, position, residue, score in rows:
-            fh.write(f"{protein}\t{position}\t{residue}\t{score}\n")
+        fh.write("tool\tdataset\tprotein\tTP\tFP\tFN\tf1\t" + "\t".join(METRICS) + "\n")
+        for tool, level in levels.items():
+            for i in range(n):
+                value = level + i / 1000
+                cells = ["" if (tool, i, m) in missing else f"{value}" for m in METRICS]
+                fh.write(f"{tool}\t{dataset}\tP{i}\t{round(level * 10)}\t1\t1\t\t"
+                         + "\t".join(cells) + "\n")
 
 
-def write_per_protein(path, tool, values):
-    with open(path, "w") as fh:
-        fh.write("tool\tdataset\tprotein\tmcc\n")
-        for protein, mcc in values.items():
-            fh.write(f"{tool}\td\t{protein}\t{mcc}\n")
-
-
-def test_statistical_tests_compare_three_tools(tmp_path):
-    proteins = [f"P{i}" for i in range(6)]
-    labels = tmp_path / "labels.tsv"
-    with open(labels, "w") as fh:
-        fh.write("protein\tposition\tresidue\tlabel\n")
-        for p in proteins:
-            for pos in range(1, 9):
-                fh.write(f"{p}\t{pos}\tS\t{1 if pos % 2 else 0}\n")
-
-    paths, pp_paths = [], []
-    for tool, good in (("a", 0.95), ("b", 0.6), ("c", 0.2)):
-        pred = tmp_path / f"{tool}.tsv"
-        rows = []
-        for p in proteins:
-            for pos in range(1, 9):
-                truth = pos % 2
-                score = good if truth else 1 - good
-                rows.append((p, pos, "S", score))
-        write_predictions(pred, rows)
-        paths.append(f"{tool}={pred}")
-        pp = tmp_path / f"{tool}_pp.tsv"
-        write_per_protein(pp, tool, {p: good for p in proteins})
-        pp_paths.append(f"{tool}={pp}")
-
+def run_statistics(tmp_path, *args):
     out_tsv, out_json = tmp_path / "stats.tsv", tmp_path / "stats.json"
-    run("statistical_tests.py", "--labels", labels, "--predictions", *paths,
-        "--per-protein", *pp_paths, "--dataset", "d", "--bootstrap", "50",
-        "--out-tsv", out_tsv, "--out-json", out_json)
-
-    rows = read_tsv(out_tsv)
-    pairs = [r for r in rows if r["test"] == "pair"]
-    assert len(pairs) == 3
-    assert any(r["test"] == "friedman" for r in rows)
-    report = json.loads(out_json.read_text())
-    assert report["shared_sites"] == 48
-    ab = next(r for r in report["pairs"] if (r["tool_a"], r["tool_b"]) == ("a", "b"))
-    # a and b rank the sites the same way, so AUROC does not separate them,
-    # but a is right at the threshold where c is wrong
-    assert ab["auroc_difference"] == pytest.approx(0.0)
-    ac = next(r for r in report["pairs"] if (r["tool_a"], r["tool_b"]) == ("a", "c"))
-    assert ac["mcnemar_discordant"] == 48
-    assert ac["mcnemar_p"] < 0.001
-    assert ac["mcnemar_p_bh"] is not None
+    run("statistical_tests.py", *args, "--out-tsv", out_tsv, "--out-json", out_json)
+    return read_tsv(out_tsv), json.loads(out_json.read_text())
 
 
-def test_statistical_tests_work_with_two_tools(tmp_path):
-    labels = tmp_path / "labels.tsv"
-    with open(labels, "w") as fh:
-        fh.write("protein\tposition\tresidue\tlabel\n")
-        for pos in range(1, 7):
-            fh.write(f"P1\t{pos}\tS\t{1 if pos % 2 else 0}\n")
-    a, b = tmp_path / "a.tsv", tmp_path / "b.tsv"
-    write_predictions(a, [("P1", pos, "S", 0.9 if pos % 2 else 0.1) for pos in range(1, 7)])
-    write_predictions(b, [("P1", pos, "S", 0.4) for pos in range(1, 7)])
-    out_tsv, out_json = tmp_path / "s.tsv", tmp_path / "s.json"
-    run("statistical_tests.py", "--labels", labels, "--predictions", f"a={a}", f"b={b}",
-        "--dataset", "d", "--bootstrap", "20", "--out-tsv", out_tsv, "--out-json", out_json)
-    report = json.loads(out_json.read_text())
-    assert len(report["pairs"]) == 1
-    assert "friedman" not in report
+def test_holm_matches_a_worked_example():
+    # sorted: 0.005*4, 0.01*3, 0.03*2, 0.04*1 raised to the previous 0.06
+    assert holm([0.01, 0.04, 0.03, 0.005]) == pytest.approx([0.03, 0.06, 0.06, 0.02])
+    assert holm([0.6, 0.9]) == [1.0, 1.0]
+    assert holm([]) == []
+
+
+def test_signed_rank_direction_and_ties():
+    import numpy as np
+    a, b = np.arange(1, 11) / 10, np.zeros(10)
+    assert signed_rank(a, b)[2] == pytest.approx(1.0)
+    assert signed_rank(b, a)[2] == pytest.approx(-1.0)
+    assert signed_rank(a, a) == (0.0, 1.0, 0.0)
+
+
+def test_statistics_run_wilcoxon_only_after_a_significant_friedman(tmp_path):
+    differ, same = tmp_path / "differ.tsv", tmp_path / "same.tsv"
+    write_per_protein(differ, "d1", TOOL_LEVELS)
+    write_per_protein(same, "d2", {"a": 0.5, "b": 0.5, "c": 0.5})
+    rows, report = run_statistics(tmp_path, "--per-protein", differ, same)
+
+    friedman = [r for r in rows if r["test"] == "friedman"]
+    pairs = [r for r in rows if r["test"] == "wilcoxon"]
+    assert len(friedman) == 14                         # 7 metrics x 2 datasets
+    assert {r["significant"] for r in friedman if r["dataset"] == "d1"} == {"True"}
+    assert {r["significant"] for r in friedman if r["dataset"] == "d2"} == {"False"}
+    assert len(pairs) == 21 and {r["dataset"] for r in pairs} == {"d1"}
+    assert {(r["tool_a"], r["tool_b"]) for r in pairs} == {("a", "b"), ("a", "c"), ("b", "c")}
+    assert all(float(r["rank_biserial"]) == 1.0 for r in pairs)
+    # Holm over the 7 + 7 Friedman tests, and over the 3 pairs of one metric
+    assert float(friedman[0]["p_holm"]) == pytest.approx(14 * float(friedman[0]["p"]))
+    assert float(pairs[0]["p_holm"]) == pytest.approx(3 * float(pairs[0]["p"]))
+    assert report["friedman_tests"] == 14 and report["wilcoxon_tests"] == 21
+
+
+def test_statistics_use_only_proteins_defined_for_every_tool(tmp_path):
+    pp = tmp_path / "pp.tsv"
+    write_per_protein(pp, "d", TOOL_LEVELS, missing={("a", 0, "mcc"), ("b", 1, "mcc")})
+    rows, _ = run_statistics(tmp_path, "--per-protein", pp)
+    n = {(r["metric"], r["test"]): r["n"] for r in rows}
+    assert n["mcc", "friedman"] == n["mcc", "wilcoxon"] == "18"
+    assert n["auroc", "friedman"] == "20"
+    assert n["f1", "friedman"] == "20"        # empty in the file, rebuilt from the counts
+
+
+def test_statistics_add_solvent_accessibility_and_wall_clock(tmp_path):
+    pp, structure, timing = (tmp_path / f for f in ("pp.tsv", "structure.tsv", "timing.tsv"))
+    write_per_protein(pp, "d", TOOL_LEVELS)
+    with open(structure, "w") as fh:
+        fh.write("tool\tdataset\tprotein\tpredicted_site_frac_exposed\n")
+        for tool, level in TOOL_LEVELS.items():
+            for i in range(12):
+                fh.write(f"{tool}\td\tP{i}\t{level}\n")
+    with open(timing, "w") as fh:
+        fh.write("tool\tdataset\tmedian_wall_clock_s\n")
+        for tool, level in TOOL_LEVELS.items():
+            for i in range(3):
+                fh.write(f"{tool}\td{i}\t{100 * level + i}\n")
+    rows, _ = run_statistics(tmp_path, "--per-protein", pp, "--structure", structure,
+                             "--timing", timing)
+    friedman = {(r["dataset"], r["metric"]): r for r in rows if r["test"] == "friedman"}
+    assert friedman["d", "solvent_accessibility"]["n"] == "12"
+    # corrected with the 8 quality tests, and the timing test on its own
+    clock = friedman["ALL", "wall_clock_s"]
+    assert clock["n"] == "3"
+    assert clock["p"] == clock["p_holm"]
+
+
+def test_statistics_skip_two_tools(tmp_path):
+    pp = tmp_path / "pp.tsv"
+    write_per_protein(pp, "d", {"a": 0.9, "b": 0.3})
+    rows, report = run_statistics(tmp_path, "--per-protein", pp)
+    assert rows == [] and len(report["skipped"]) == 7
+
+
+def test_structure_metrics_write_the_exposed_share_per_protein(tmp_path):
+    rsa, labels, preds = (tmp_path / f for f in ("rsa.tsv", "labels.tsv", "preds.tsv"))
+    rsa.write_text("protein\tposition\tresidue\trsa\tplddt\texposed\n"
+                   "P1\t1\tS\t0.9\t90\t1\nP1\t2\tS\t0.1\t90\t0\nP2\t1\tS\t0.9\t90\t1\n")
+    labels.write_text("protein\tposition\tresidue\tlabel\n"
+                      "P1\t1\tS\t1\nP1\t2\tS\t0\nP2\t1\tS\t1\n")
+    preds.write_text("protein\tposition\tresidue\tscore\n"
+                     "P1\t1\tS\t0.9\nP1\t2\tS\t0.8\nP2\t1\tS\t0.1\n")
+    out = tmp_path / "pp.tsv"
+    run("structure_metrics.py", "--rsa", rsa, "--labels", labels, "--predictions", preds,
+        "--tool", "a", "--dataset", "d", "--out-tsv", tmp_path / "s.tsv",
+        "--out-json", tmp_path / "s.json", "--out-per-protein", out)
+    share = {r["protein"]: r["predicted_site_frac_exposed"] for r in read_tsv(out)}
+    assert share == {"P1": "0.5", "P2": ""}       # P2 has no predicted site
 
 
 # --------------------------------------------------------------------------
@@ -358,20 +369,6 @@ def test_musitedeep_wrapper_explains_a_missing_output(tmp_path):
                           capture_output=True, text=True, env=env)
     assert proc.returncode != 0
     assert "expected output is missing" in proc.stderr
-
-
-def test_weighted_auroc_matches_sklearn_on_resampled_rows():
-    import numpy as np
-    from sklearn.metrics import roc_auc_score
-    from statistical_tests import WeightedAuroc
-
-    g = np.random.default_rng(3)
-    y = (g.random(400) < 0.2).astype(int)
-    s = np.round(g.random(400), 2)          # many ties
-    counts = g.integers(0, 3, 400)          # each row drawn 0, 1 or 2 times
-    rows = np.repeat(np.arange(400), counts)
-    assert WeightedAuroc(y, s)(counts.astype(float)) == pytest.approx(
-        roc_auc_score(y[rows], s[rows]), abs=1e-12)
 
 
 # --------------------------------------------------------------------------

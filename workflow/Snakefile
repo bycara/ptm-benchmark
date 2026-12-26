@@ -67,7 +67,6 @@ localrules:
     structure_summary,
     robustness_cases,
     robustness_summary,
-    statistical_tests,
     statistics_summary,
 
 
@@ -80,7 +79,7 @@ def requested_outputs():
         targets.append(f"{OUT}/structure_summary.tsv")
     if config.get("robustness", {}).get("enable", True):
         targets.append(f"{OUT}/robustness_summary.tsv")
-    if config.get("statistics", {}).get("enable", True) and len(TOOLS) > 1:
+    if config.get("statistics", {}).get("enable", True) and len(TOOLS) > 2:
         targets.append(f"{OUT}/statistics_summary.tsv")
     return targets
 

@@ -29,7 +29,7 @@ results/**
 !results/**/robustness_summary.tsv
 !results/**/rsa_report.json
 !results/**/cases.json
-!results/**/statistics.tsv
-!results/**/statistics.json
+!results/**/statistics_summary.json
+!results/**/structure_per_protein.tsv
 !results/**/*.time.txt
 !results/**/run.meta

@@ -237,13 +237,13 @@ structure:
   # model is found through the AlphaFold API instead.
   model_version: 6
 
-# Statistical analysis plan: tests that compare the tools on the same sites.
-# Needs at least two tools and runs on the predictions, so it never touches
-# the GPU.
+# Statistical analysis plan: a Friedman test per dataset and metric, then
+# pairwise Wilcoxon signed-rank tests where it is significant, with
+# Holm-Bonferroni correction. Needs at least three tools and only reads
+# finished results, so it never touches the GPU.
 statistics:
   enable: true
-  bootstrap: 2000   # resamples for the AUROC difference interval
-  seed: 42
+  alpha: 0.05       # significance level for the corrected p values
 
 # Metric 12: behaviour on malformed input, scored in the proposal's tiers.
 robustness:
